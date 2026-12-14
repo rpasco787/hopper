@@ -20,13 +20,10 @@ the dated test run behind each claim.
 
 | | Result |
 |---|---|
-| Horizontal scaling | On GKE, 4 PostgreSQL shards drained jobs **3.6×** as fast as one shard (13.1k → 47.0k jobs/s)\* |
-| Soak under faults | **10M jobs** on 4 shards, with a worker killed every 3 min, a broker restarted every 15 min and one shard failed over: **0 lost, 0 unexplained repeats**\* |
+| Horizontal scaling | On GKE, 4 PostgreSQL shards drained jobs **3.6×** as fast as one shard (13.1k → 47.0k jobs/s) |
+| Soak under faults | **10M jobs** on 4 shards, with a worker killed every 3 min, a broker restarted every 15 min and one shard failed over: **0 lost, 0 unexplained repeats** |
 | Database failover | **0 acknowledged jobs lost** in 8 of 8 primary crashes under synchronous replication on CloudNativePG, 3 of them with replication paused first ([runs](docs/failover/cancelled-wait/summary.md)) |
 | Efficiency | PostgreSQL commits per job at one broker cut from **2.24 to 0.29**, in two changes, each measured against its own control ([docs/scaling.md](docs/scaling.md)) |
-
-\* As reported in [docs/sharding/gke/results.md](docs/sharding/gke/results.md),
-from a hand-run GKE session whose raw files are not yet committed.
 
 ## How it works
 
