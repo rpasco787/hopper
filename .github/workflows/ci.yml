@@ -1,7 +1,5 @@
-# CI (docs/design/conformance.md, "CI"). Every step runs through scripts/ci.sh,
-# so each one runs the same way on a laptop. Actions are pinned by commit; the
-# comment gives the release and its date (each at least two weeks old when
-# pinned, on 2026-11-24).
+# Every step runs through scripts/ci.sh, so it runs the same on a laptop.
+# Actions are pinned by commit; the comment gives the release and its date.
 name: ci
 on:
   push:

@@ -13,29 +13,15 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
-// migrateLockKey is an arbitrary but fixed application-chosen id for the
-// advisory lock that serialises migration runs. Any process that migrates this
-// database must use this same number; nothing else may use it.
+// migrateLockKey is the advisory-lock id that serialises migration runs.
 const migrateLockKey int64 = 7_243_015_119_421_077
 
-// Migrate applies every embedded migrations/*.sql file, in filename order, that
-// is not already recorded in schema_migrations. It is safe to call on every
-// process start, and safe to call from several processes at once.
+// Migrate applies every unrecorded embedded migration in filename order. Safe
+// to call from several processes at once.
 //
-// Each file is applied in its own transaction together with its
-// schema_migrations row, so a migration that fails part way leaves no trace and
-// is retried on the next start. Postgres has transactional DDL, which is what
-// makes that possible; on MySQL this design would not work.
-//
-// Concurrency: a whole worker fleet may boot at once and every process calls
-// Migrate. Without coordination two processes could both see a migration as
-// unapplied and both try to run it, and the loser would die on a duplicate key
-// or a "relation already exists" error. Each transaction therefore takes a
-// transaction-scoped advisory lock first: the second process blocks until the
-// first commits, then reads schema_migrations and correctly skips the file.
-// The lock is released automatically on commit or rollback, which is why it is
-// pg_advisory_xact_lock and not pg_advisory_lock; a session-level lock taken on
-// one pooled connection could not be released reliably on another.
+// Each file and its schema_migrations row share one transaction, so a failure
+// leaves no trace. The transaction-scoped advisory lock can't outlive it on a
+// pooled connection.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := ensureMigrationsTable(ctx, pool); err != nil {
 		return err
@@ -45,8 +31,6 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("store: list migrations: %w", err)
 	}
-	// Glob order is unspecified. Filenames are zero-padded (001_, 002_) so a
-	// plain lexical sort is also numeric order.
 	sort.Strings(names)
 
 	for _, name := range names {
@@ -57,10 +41,8 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// ensureMigrationsTable creates the bookkeeping table. It takes the same
-// advisory lock as applyOne because "create table if not exists" is itself
-// racy: two concurrent sessions can both pass the existence check and one then
-// fails on a duplicate catalogue entry.
+// ensureMigrationsTable takes the lock too: concurrent "create table if not
+// exists" can still fail.
 func ensureMigrationsTable(ctx context.Context, pool *pgxpool.Pool) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -84,9 +66,7 @@ func ensureMigrationsTable(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// applyOne runs a single migration file if it has not been recorded yet. The
-// check and the apply share one transaction and one advisory lock, so the
-// decision cannot go stale between them.
+// applyOne runs one migration file if not yet recorded.
 func applyOne(ctx context.Context, pool *pgxpool.Pool, name string) error {
 	sqlBytes, err := migrationFS.ReadFile(name)
 	if err != nil {

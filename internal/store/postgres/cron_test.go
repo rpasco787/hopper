@@ -10,8 +10,6 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// seedSchedule upserts spec and fails the test on error, so tests that only
-// need a row in place don't have to repeat the error check.
 func seedSchedule(t *testing.T, ctx context.Context, s *Store, spec store.CronScheduleSpec) store.CronSchedule {
 	t.Helper()
 	cs, err := s.UpsertSchedule(ctx, spec)
@@ -39,8 +37,7 @@ func TestUpsertScheduleInsertsAndUpdates(t *testing.T) {
 	require.Equal(t, int32(defaultMaxAttempts), cs.MaxAttempts)
 	require.WithinDuration(t, next1, cs.NextRunAt, time.Millisecond)
 
-	// A second upsert changing only queue must leave next_run_at untouched,
-	// even though the spec carries a different NextRunAt.
+	// A queue-only change keeps next_run_at despite a different spec.NextRunAt.
 	cs2, err := s.UpsertSchedule(ctx, store.CronScheduleSpec{
 		Name:      "nightly-report",
 		Queue:     "report-v2",
@@ -54,7 +51,6 @@ func TestUpsertScheduleInsertsAndUpdates(t *testing.T) {
 	require.Equal(t, cs.NextRunAt.UnixMicro(), cs2.NextRunAt.UnixMicro(),
 		"a queue-only change must not disturb next_run_at")
 
-	// A third upsert changing cron_expr must adopt the spec's NextRunAt.
 	next3 := time.Now().Add(3 * time.Hour)
 	cs3, err := s.UpsertSchedule(ctx, store.CronScheduleSpec{
 		Name:      "nightly-report",
@@ -67,7 +63,6 @@ func TestUpsertScheduleInsertsAndUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.WithinDuration(t, next3, cs3.NextRunAt, time.Millisecond)
 
-	// A timezone-only change must also adopt the spec's NextRunAt.
 	next4 := time.Now().Add(4 * time.Hour)
 	cs4, err := s.UpsertSchedule(ctx, store.CronScheduleSpec{
 		Name:      "nightly-report",
@@ -142,7 +137,6 @@ func TestAdvanceScheduleIsGuarded(t *testing.T) {
 	require.NotNil(t, rows[0].LastEnqueuedAt)
 	updatedAt1 := rows[0].UpdatedAt
 
-	// Repeating the same call with the now-stale `from` must match no row.
 	ok2, err := s.AdvanceSchedule(ctx, cs.Name, cs.NextRunAt, newNext.Add(time.Minute))
 	require.NoError(t, err)
 	require.False(t, ok2)
@@ -199,15 +193,11 @@ func TestScheduleTimestampsSurviveRoundTrip(t *testing.T) {
 		Enabled: true, NextRunAt: next,
 	})
 
-	// PostgreSQL's timestamptz has microsecond resolution: the stored value
-	// carries no sub-microsecond remainder, unlike the Go time.Time we sent.
 	require.Zero(t, cs.NextRunAt.Nanosecond()%1000,
 		"the stored value must be truncated to microsecond resolution")
 
-	// The idempotency key format (docs/plans decision 5) uses exactly six
-	// fractional digits. Reading the schedule back must reproduce the same
-	// key material UpsertSchedule already returned, so a caller that always
-	// uses the stored value (never the value it sent) computes one stable key.
+	// The idempotency key uses six fractional digits; the stored value must
+	// read back as the same key UpsertSchedule returned.
 	const keyLayout = "2006-01-02T15:04:05.000000Z"
 	rows, err := s.ListSchedules(ctx)
 	require.NoError(t, err)

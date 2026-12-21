@@ -14,14 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// cronProcessFile declares one frequent schedule for the broker-process
-// tests. @every 1s is the fastest the parser allows.
+// cronProcessFile uses @every 1s, the fastest the parser allows.
 const cronProcessFile = `{"schedules": [
 	{"name": "proc-tick", "queue": "cron_proc", "cron": "@every 1s", "payload": {"from": "file"}}
 ]}`
 
-// buildBrokerProcess builds cmd/broker with -race, so a data race in the
-// process fails the test through its exit status.
+// buildBrokerProcess builds cmd/broker with -race, so a race fails the test via exit status.
 func buildBrokerProcess(t *testing.T) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -34,9 +32,8 @@ func buildBrokerProcess(t *testing.T) string {
 	return binary
 }
 
-// dsnWithApplicationName returns the shared database's DSN with every session
-// tagged as name, which is how these tests tell which process holds the
-// scheduler lock without any hook in production code.
+// dsnWithApplicationName tags every session with name, so tests can tell which
+// process holds the scheduler lock without a production hook.
 func dsnWithApplicationName(t *testing.T, name string) string {
 	t.Helper()
 	u, err := url.Parse(pool.Config().ConnConfig.ConnString())
@@ -47,20 +44,16 @@ func dsnWithApplicationName(t *testing.T, name string) string {
 	return u.String()
 }
 
-// processSchedulerInterval is the broker processes' -scheduler-interval; the
-// takeover bound is expressed in it.
+// processSchedulerInterval is the -scheduler-interval; the takeover bound is expressed in it.
 const processSchedulerInterval = 50 * time.Millisecond
 
-// startBrokerProcess runs the broker binary with the scheduler on a fast
-// interval against cronFile. startWorkerProcess is a generic harness for a
-// process that logs JSON to stdout, so the broker reuses it.
+// startBrokerProcess runs the broker binary with a fast scheduler against cronFile.
 func startBrokerProcess(t *testing.T, binary, appName, cronFile string, extraArgs ...string) *workerProcess {
 	t.Helper()
 	return startBrokerProcessWithDSN(t, binary, dsnWithApplicationName(t, appName), cronFile, extraArgs...)
 }
 
-// startBrokerProcessWithDSN is startBrokerProcess for a broker that reaches
-// PostgreSQL some other way, through a proxy for instance.
+// startBrokerProcessWithDSN is startBrokerProcess with an explicit DSN (e.g. via a proxy).
 func startBrokerProcessWithDSN(t *testing.T, binary, dsn, cronFile string, extraArgs ...string) *workerProcess {
 	t.Helper()
 	args := []string{
@@ -82,7 +75,6 @@ func writeProcessCronFile(t *testing.T, body string) string {
 	return path
 }
 
-// cronProcJobAt reports whether a cron_proc job exists for the tick runAt.
 func cronProcJobAt(ctx context.Context, runAt time.Time) bool {
 	var found bool
 	err := pool.QueryRow(ctx,
@@ -90,8 +82,7 @@ func cronProcJobAt(ctx context.Context, runAt time.Time) bool {
 	return err == nil && found
 }
 
-// firstCronProcTick returns the earliest cron_proc job's run_at, which is the
-// first next_run_at reconciliation wrote, or the zero time if none exists.
+// firstCronProcTick returns the earliest cron_proc run_at, or zero if none.
 func firstCronProcTick(ctx context.Context) time.Time {
 	var first *time.Time
 	if err := pool.QueryRow(ctx, "select min(run_at) from jobs where queue = 'cron_proc'").Scan(&first); err != nil || first == nil {
@@ -108,9 +99,8 @@ func procNextRunAt(t *testing.T, ctx context.Context) time.Time {
 	return next
 }
 
-// TestBrokerProcessRunsCronFromAFile proves the wiring rather than the loop:
-// the real binary loads the file, elects itself, reconciles, fires and
-// advances, and still shuts down cleanly on SIGTERM.
+// TestBrokerProcessRunsCronFromAFile: the real binary loads the file, fires and
+// advances the schedule, and shuts down cleanly on SIGTERM.
 func TestBrokerProcessRunsCronFromAFile(t *testing.T) {
 	binary := buildBrokerProcess(t)
 	ctx := ctxT(t)
@@ -125,9 +115,8 @@ func TestBrokerProcessRunsCronFromAFile(t *testing.T) {
 		return !first.IsZero()
 	}, 10*time.Second, 20*time.Millisecond, "the broker must fire the file's schedule\n%s", p.output())
 
-	// Reconciliation computed the first tick from Store.Now through
-	// ParseSpec, so an @every 1s schedule lands on the whole-second lattice
-	// by construction — a free check that the database clock is wired in.
+	// The first tick comes from Store.Now via ParseSpec, so landing on a whole
+	// second checks that the database clock is wired in.
 	require.Zero(t, first.UnixMicro()%1_000_000, "first tick %s is off the whole-second lattice", first)
 	require.Eventually(t, func() bool { return procNextRunAt(t, ctx).After(first) },
 		5*time.Second, 20*time.Millisecond, "next_run_at must advance past the fired seed tick")
@@ -144,17 +133,10 @@ func TestBrokerProcessRunsCronFromAFile(t *testing.T) {
 	require.Empty(t, holders, "a clean shutdown releases the scheduler lock")
 }
 
-// TestBrokerProcessCronFailsOverOnKill is the spec's test in its literal
-// shape: three real broker processes, one fires, it is SIGKILLed, and another
-// takes over within one scheduler interval — then the same again with the new
-// leader, so the role moves twice and the last broker standing ends up with it.
-// A SIGKILLed process cannot be resurrected, so each takeover is unambiguous
-// here in a way it is not in TestSchedulerFailover.
-//
-// The schedule assertion is "every tick pending at a kill was fired and no
-// occurrence fired twice", not "no occurrence was skipped": the catch-up
-// policy permits a slow failover to skip, so the latter is a claim about the
-// machine's speed. TestSchedulerFailover owns the twenty-round repetition.
+// TestBrokerProcessCronFailsOverOnKill: of three broker processes, the leader
+// is SIGKILLed twice in turn and each time another takes over within one
+// scheduler interval. It asserts pending ticks fire and none fires twice, not
+// that none is skipped: catch-up policy lets a slow failover skip.
 func TestBrokerProcessCronFailsOverOnKill(t *testing.T) {
 	binary := buildBrokerProcess(t)
 	ctx := ctxT(t)
@@ -205,9 +187,8 @@ func TestBrokerProcessCronFailsOverOnKill(t *testing.T) {
 	assertScheduleIntegrity(t, ctx, "cron_proc", "proc-tick", seed, pending...)
 }
 
-// TestBrokerRejectsABadCronFileAtStartup is the CrashLoopBackOff behavior: a
-// malformed file kills the process at once, naming the schedule, before it
-// ever opens a pool or a listener.
+// TestBrokerRejectsABadCronFileAtStartup: a malformed file exits non-zero,
+// naming the schedule, before the broker listens.
 func TestBrokerRejectsABadCronFileAtStartup(t *testing.T) {
 	binary := buildBrokerProcess(t)
 	bad := writeProcessCronFile(t, `{"schedules": [{"name": "broken-sched", "queue": "q", "cron": "not a cron"}]}`)

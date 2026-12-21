@@ -5,10 +5,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * One delivery, as a handler sees it. Immutable. It deliberately omits the lease token: the SDK
- * owns the lease (worker/job.go). {@link #attempt()} counts deliveries from 1; it is not an
- * idempotency key, since two deliveries of one job differ in it. Use {@link #id()}, or a
- * business key in the payload.
+ * One delivery, as a handler sees it. Immutable; the SDK owns the lease. For idempotency use
+ * {@link #id()} or a business key in the payload, not {@link #attempt()}.
  */
 public final class Job {
     private final UUID id;

@@ -19,15 +19,10 @@ import (
 	"github.com/rpasco787/hopper/client"
 )
 
-// TestEnqueueStormDeduplicates has sixteen producers enqueue through both
-// brokers, singly and in batches, for 25s while one broker crashes and
-// PostgreSQL restarts under them. Every 100ms brings four new keys that all
-// producers contend for, so first inserts race each other throughout both
-// disruptions, beside lookups of older keys. Each producer retries a failed
-// call with the same keys until it succeeds, as a producer that must not lose
-// a job would, including calls whose insert may or may not have committed.
-// Dedup must hold: one row per key, counted in SQL, and every answer for a
-// key names that row.
+// TestEnqueueStormDeduplicates: sixteen producers race first inserts of shared
+// keys through both brokers while one broker crashes and PostgreSQL restarts,
+// retrying failed calls (including in-doubt commits) with the same keys. Dedup
+// must hold: one row per key, and every answer names that row.
 func TestEnqueueStormDeduplicates(t *testing.T) {
 	const producers, perSlot = 16, 4
 	const slot, storm = 100 * time.Millisecond, 25 * time.Second
@@ -35,8 +30,7 @@ func TestEnqueueStormDeduplicates(t *testing.T) {
 	run := fmt.Sprintf("storm-%d", time.Now().UnixNano())
 	key := func(k int) string { return fmt.Sprintf("%s-%d", run, k) }
 	clients := []*client.Client{s.client(s.brokerAddr), s.client(s.standbyAddr)}
-	// The storm and every retry in it end within this budget, so a producer
-	// stuck behind a dead broker cannot hold the test past its cleanup.
+	// Bounds retries so a producer stuck behind a dead broker can't outlive cleanup.
 	ctx, cancel := context.WithTimeout(s.ctx, storm+90*time.Second)
 	defer cancel()
 
@@ -50,12 +44,11 @@ func TestEnqueueStormDeduplicates(t *testing.T) {
 		answers   []answer
 		attempted = map[string]bool{}
 		answered  = map[string]bool{}
-		// inDoubt are keys a call failed on before any producer had an answer
-		// for them: their insert may or may not have committed.
+		// inDoubt: keys a call failed on before any answer; may have committed.
 		inDoubt        = map[string]bool{}
 		calls, retries atomic.Int64
 	)
-	// call retries one enqueue, alternating brokers, until it succeeds.
+	// call retries, alternating brokers, until it succeeds.
 	call := func(p int, rng *rand.Rand, ks []int) error {
 		jobs := make([]client.Job, len(ks))
 		mu.Lock()
@@ -155,9 +148,8 @@ func TestEnqueueStormDeduplicates(t *testing.T) {
 	}
 	s.waitDatabase()
 
-	// Rows per key, counted by the database: a map from key to id would
-	// collapse duplicate rows into one. Each shard's counts are added, so a
-	// key with a row on two shards shows as two rows.
+	// Count rows per key in SQL (a key->id map would hide duplicates), summed
+	// across shards.
 	qctx, qcancel := s.within(reportLimit)
 	defer qcancel()
 	perKey, stored := map[string]int{}, map[string]uuid.UUID{}

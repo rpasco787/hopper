@@ -16,9 +16,8 @@ import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports of worker/freshness_test.go, the start rule through a real worker
- * (docs/design/credit-anchored-freshness.md), on the manual clock.
- * freshDeadlineCountsFromTheCreditSend was ported in Task 10 (StartRuleTest).
+ * Ports of worker/freshness_test.go: the start rule through a real worker, on the manual clock
+ * (docs/design/credit-anchored-freshness.md). freshDeadlineCountsFromTheCreditSend is in StartRuleTest.
  */
 class FreshnessTest {
     private static final Duration BARRIER = Harness.BARRIER;
@@ -38,11 +37,7 @@ class FreshnessTest {
         }
     }
 
-    /**
-     * A delivery that arrives G/10 or more after its credit was sent proves nothing about now, so
-     * the SDK asks the broker before its handler starts. Go sleeps 150 ms with a 1 s grant; here
-     * the clock jumps 150 ms before the delivery.
-     */
+    /** A delivery arriving G/10 or more after its credit was sent is checked with the broker first. */
     @Test
     void aStaleDeliveryStillTakesTheCheck() throws Exception {
         var time = new ManualTimeSource(1_000_000_000L);
@@ -62,10 +57,8 @@ class FreshnessTest {
     }
 
     /**
-     * Port of freshness_test.go TestACancelledJobThatStartedStopsAtItsFirstRenewal: a job
-     * cancelled before a fresh delivery starts is learned at the first renewal, G/3 in, which
-     * docs/semantics.md §10 allows. Nothing is confirmed for it. On the manual clock the
-     * renewal is exactly G/3 after the handler starts.
+     * A cancellation that a fresh delivery skipped checking for is learned at the first renewal,
+     * G/3 in (docs/semantics.md §10 allows this); nothing is confirmed.
      */
     @Test
     void aCancelledJobThatStartedStopsAtItsFirstRenewal() throws Exception {

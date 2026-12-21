@@ -25,10 +25,9 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 
 /**
- * The example worker as its own JVM, the way the image runs it: the classpath and JVM flags of
- * the installDist start script (Gradle passes both), a real SIGTERM (Process.destroy), and the
- * exit code the JVM reports. Java-only (design, "Testing"): a JVM ended by a signal exits 143
- * unless the shutdown hook halts, and Go's worker exits 0 after a clean drain.
+ * The example worker as its own JVM with the start script's flags, sent a real SIGTERM: a JVM
+ * ended by a signal exits 143 unless the shutdown hook halts, but Go's worker exits 0 after a
+ * clean drain.
  */
 class MainProcessTest {
     private static final Duration WAIT = Duration.ofSeconds(20);
@@ -85,9 +84,8 @@ class MainProcessTest {
         }
 
         /**
-         * SIGTERM, then the exit code, once every line has been read. Through the handle: on
-         * Unix, Process.destroy() also closes this side of the child's pipes, so everything the
-         * drain prints after the signal would be lost.
+         * SIGTERM, then the exit code once every line is read. Via the handle: Process.destroy()
+         * also closes our side of the pipes, losing what the drain prints.
          */
         int terminate() throws InterruptedException {
             assertTrue(process.toHandle().destroy(), "SIGTERM was sent");

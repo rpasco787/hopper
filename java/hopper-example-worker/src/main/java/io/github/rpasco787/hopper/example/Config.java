@@ -11,10 +11,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * cmd/worker's configuration (cmd/worker/main.go:24-90): the same flags, environment variables,
- * defaults, validation and messages. Go's flag package, strconv.ParseInt, slog's level syntax
- * and net.SplitHostPort are ported as far as cmd/worker depends on them, so a configuration
- * that works for one worker works, or fails with the same words, for the other.
+ * cmd/worker's configuration: the same flags, env vars, defaults, validation and messages, so a
+ * configuration works, or fails with the same words, for both workers. The needed parts of Go's
+ * flag, strconv, slog level and net.SplitHostPort parsing are ported for that.
  *
  * @param logLevel the text as given; {@link #slogLevel} reads it
  */

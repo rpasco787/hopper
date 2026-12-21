@@ -1,37 +1,17 @@
-# One tag for every hopper image: all three are built from one commit. Empty
-# uses the chart's appVersion. The images are published from Session 12; on
-# kind, scripts/kind-up.sh builds and loads them under a fresh tag.
+# One tag for every hopper image; empty uses the chart's appVersion.
 image:
   tag: ""
   pullPolicy: IfNotPresent
 
-# A development PostgreSQL: one replica, no replication, no backups. Its volume
-# outlives `helm uninstall`.
 postgres:
-  # bundled: a development PostgreSQL, one StatefulSet replica with no
-  # replication and no backups (the settings below). cloudnativepg: a
-  # replicated CloudNativePG Cluster named <release>-db (postgres.cloudnativepg),
-  # which needs the operator (scripts/kind-cnpg.sh). The two share no data:
-  # changing an installed release's mode starts from an empty database.
+  # bundled (dev: one unreplicated pod, volume outlives uninstall) or cloudnativepg (needs the operator); switching starts empty.
   mode: bundled
-  # Independent databases that jobs are split across (docs/sharding.md), 1 to
-  # 16. Bundled: one StatefulSet pod per shard, each its own database reached
-  # through Service <release>-postgres-<i>. cloudnativepg: one Cluster per
-  # shard, <release>-db-<i>. 1 renders exactly the one-database chart. Fixed
-  # for a release's life: brokers refuse a changed count, and changing it is
-  # resharding, which hopper does not support (docs/semantics.md §12). Every
-  # broker opens up to 16 connections to each shard.
+  # Databases jobs are split across, 1-16 (docs/sharding.md); fixed for a release's life.
   shards: 1
   image: postgres:16-alpine
   user: hopper
   database: hopper
-  # A development default, as in docker-compose.yml, stored only in the chart's
-  # Secret. Bootstrap-only: PostgreSQL reads it only when it initializes an
-  # empty volume, and the volume outlives upgrades and `helm uninstall`. A
-  # later change reaches the Secret but not the database, and brokers then
-  # fail to authenticate on their next start. To change it, delete the PVC
-  # (and its data). `helm upgrade` without --reuse-values resets it, so pass
-  # an override on every upgrade.
+  # Dev default, read only at initdb: later changes break broker auth unless the PVC is deleted.
   password: hopper
   storage: 1Gi
   resources:
@@ -40,11 +20,7 @@ postgres:
   cloudnativepg:
     image: ghcr.io/cloudnative-pg/postgresql:16.16-standard-bookworm
     instances: 3
-    # Standbys that must have flushed a commit before it returns, any of the
-    # others. 0 is asynchronous replication: a failover can then lose commits
-    # that were acknowledged (docs/semantics.md §1). Above 0, instances must
-    # be at least this plus 2, so that a failover leaves enough standbys for
-    # commits to keep returning.
+    # Standbys that must flush each commit; 0 can lose acked commits on failover. Needs instances >= this + 2.
     synchronousStandbys: 1
     storage: 1Gi
     resources:
@@ -59,23 +35,14 @@ broker:
   logLevel: info
   # Every replica runs the scheduler; a PostgreSQL advisory lock elects the one that fires.
   scheduler: true
-  # Queues with their own metrics label; every other queue reports as _other.
-  # One list for every replica, which Session 7 requires.
+  # Queues with their own metrics label; others report as _other.
   metricsQueues: [sleep, fail_n_times, cpu_burn]
-  # A Prometheus Operator ServiceMonitor for the metrics port. Needs the
-  # monitoring.coreos.com CRDs: kube-prometheus-stack, which
-  # scripts/kind-addons.sh installs on kind. It scrapes every 5s, because the
-  # depth freshness filter drops a broker whose last sample is 15s old, and a
-  # scraped sample can be one scrape plus one 5s sample interval old.
+  # Prometheus Operator ServiceMonitor (needs monitoring.coreos.com CRDs).
   serviceMonitor:
     enabled: false
-  # Cron declarations in the -cron-file shape (see deploy/cron/schedules.json),
-  # e.g. [{name: tick, queue: sleep, cron: "@every 10s", payload: {ms: 50}}].
-  # Empty leaves cron_schedules unmanaged.
+  # Cron declarations in the -cron-file shape (deploy/cron/schedules.json); empty leaves them unmanaged.
   cronSchedules: []
-  # Shutdown: a preStop sleep, then SIGTERM starts a drain bounded by
-  # shutdownTimeoutSeconds. The grace period is counted from deletion, so it
-  # must hold both plus 5s for exit. The chart refuses to render otherwise.
+  # Grace period must be >= preStopSleepSeconds + shutdownTimeoutSeconds + 5.
   preStopSleepSeconds: 5
   shutdownTimeoutSeconds: 30
   terminationGracePeriodSeconds: 45
@@ -94,8 +61,7 @@ worker:
   resources:
     requests: {cpu: 100m, memory: 64Mi}
     limits: {memory: 256Mi}
-  # A PodMonitor for every worker's metrics port, every 5s like the brokers.
-  # Needs the same CRDs as broker.serviceMonitor.
+  # PodMonitor for worker metrics (same CRDs as broker.serviceMonitor).
   podMonitor:
     enabled: false
   autoscaling:

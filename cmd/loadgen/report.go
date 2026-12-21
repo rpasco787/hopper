@@ -8,9 +8,7 @@ import (
 	"time"
 )
 
-// Summary is a distribution in milliseconds. Percentiles are exact
-// nearest-rank values over every sample, not estimates: a run holds at most a
-// few hundred thousand samples, which sort in milliseconds.
+// Summary is a distribution in milliseconds, with exact nearest-rank percentiles.
 type Summary struct {
 	N   int     `json:"n"`
 	P50 float64 `json:"p50_ms"`
@@ -34,8 +32,7 @@ func summarize(samples []time.Duration) Summary {
 	}
 }
 
-// rank is the nearest-rank percentile of sorted: the smallest sample with at
-// least p percent of the samples at or below it.
+// rank is the nearest-rank percentile of sorted.
 func rank(sorted []time.Duration, p float64) time.Duration {
 	i := int(math.Ceil(p/100*float64(len(sorted)))) - 1
 	return sorted[max(i, 0)]
@@ -45,8 +42,8 @@ func ms(d time.Duration) float64 {
 	return math.Round(float64(d)/float64(time.Microsecond)) / 1000
 }
 
-// Report is everything one run measured. It is the JSON loadgen prints with
-// -json, so field names are part of the benchmark record.
+// Report is everything one run measured; its JSON field names are part of the
+// benchmark record.
 type Report struct {
 	Run          string   `json:"run"`
 	Brokers      []string `json:"brokers"`
@@ -61,15 +58,15 @@ type Report struct {
 	Jobs   int64 `json:"jobs"`
 	Calls  int64 `json:"calls"`
 	Errors int64 `json:"errors"`
-	// FirstError is the first failed call's error, so a failed run says why.
+	// FirstError says why a failed run failed.
 	FirstError string `json:"first_error,omitempty"`
 	// ProduceSeconds runs from the first scheduled call to the last answer.
 	ProduceSeconds float64 `json:"produce_seconds"`
 	EnqueueRate    float64 `json:"enqueue_rate"`
-	// Enqueue is per call, measured from when the call was due under the
-	// offered rate, so a producer that fell behind is charged for it.
+	// Enqueue is per call, timed from when the call was due, so a producer
+	// that fell behind is charged for it.
 	Enqueue Summary `json:"enqueue"`
-	// MaxLagMs is how late the latest call was sent relative to its schedule.
+	// MaxLagMs is the latest any call was sent relative to its schedule.
 	MaxLagMs float64 `json:"max_lag_ms"`
 
 	// The rest is filled only when the run waited for its jobs.
@@ -78,12 +75,11 @@ type Report struct {
 	Unfinished int64 `json:"unfinished"`
 	// Retried counts jobs that took more than one lease.
 	Retried int64 `json:"retried"`
-	// Pickup is leased_at - created_at; EndToEnd is finished_at - created_at.
-	// Both are the database's clock at both ends.
+	// Pickup is leased_at - created_at; EndToEnd is finished_at - created_at,
+	// both on the database's clock.
 	Pickup   Summary `json:"pickup"`
 	EndToEnd Summary `json:"end_to_end"`
-	// Throughput is finished jobs over the span from the first insert to the
-	// last completion.
+	// Throughput is finished jobs over first insert to last completion.
 	Throughput float64 `json:"throughput"`
 }
 

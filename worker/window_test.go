@@ -16,17 +16,13 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// These tests pin the outage window docs/semantics.md §11.3 documents: how
-// long a delivery survives its broker answering UNAVAILABLE. The rule is the
-// local deadline — the send time of the last successful ownership check or
-// renewal, plus the grant, less the safety margin. A failed call never moves
-// it. With a 3s grant, renewals are 1s apart and the deadline is 2.7s after
-// the last success.
+// These tests pin the outage window (docs/semantics.md §11.3): the deadline is
+// last success + grant - margin, and a failed call never moves it. With a 3s
+// grant, renewals are 1s apart and the deadline is 2.7s after the last success.
 
-// failRenewal answers the first Heartbeat, the ownership check, and fails the
-// second, the first renewal, with UNAVAILABLE after taking `slow` to do so.
-// Every later Heartbeat succeeds at once. The returned value holds when the
-// check was answered, in Unix nanoseconds.
+// failRenewal succeeds the ownership check, fails the first renewal with
+// UNAVAILABLE after `slow`, and succeeds the rest. It returns when the check
+// was answered, in Unix nanoseconds.
 func failRenewal(f *fake, slow time.Duration) *atomic.Int64 {
 	var calls atomic.Int32
 	var checked atomic.Int64
@@ -50,8 +46,7 @@ func failRenewal(f *fake, slow time.Duration) *atomic.Int64 {
 	return &checked
 }
 
-// A renewal that fails at once costs one interval: the next one, a second
-// later, is still well before the deadline and keeps the lease.
+// A renewal that fails at once costs one interval; the next keeps the lease.
 func TestAFastFailedRenewalCostsOneInterval(t *testing.T) {
 	f := startFake(t)
 	failRenewal(f, 0)
@@ -69,10 +64,8 @@ func TestAFastFailedRenewalCostsOneInterval(t *testing.T) {
 	require.GreaterOrEqual(t, started, 3, "the check, the failed renewal, and the one that kept the lease")
 }
 
-// Renewals are an interval apart counted from when the previous one returned,
-// so a failure that takes 0.9s to arrive pushes the next renewal to 2.9s,
-// past the 2.7s deadline. The failure lasted less than a third of the grant,
-// and the lease is lost anyway.
+// The interval counts from when the previous renewal returned, so a failure
+// taking 0.9s pushes the next renewal to 2.9s, past the 2.7s deadline.
 func TestASlowFailedRenewalCanSpendTheLease(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)
@@ -90,11 +83,9 @@ func TestASlowFailedRenewalCanSpendTheLease(t *testing.T) {
 	require.Equal(t, 2, started, "the renewal that would have kept the lease was due after it ran out")
 }
 
-// confirmAfterFailedRenewal runs one delivery with a 3s grant whose ownership
-// check succeeds, whose renewals then fail with UNAVAILABLE, and whose handler
-// returns 1.5s in, after the first renewal failed. Acks fail with UNAVAILABLE
-// until `ackOutage` after the check. It returns the worker's log messages, how
-// many Acks succeeded, and when the check was answered.
+// confirmAfterFailedRenewal runs a 3s-grant delivery whose check succeeds,
+// renewals fail, and handler returns at 1.5s; Acks fail until `ackOutage`
+// after the check.
 func confirmAfterFailedRenewal(t *testing.T, ackOutage time.Duration) (msgs []string, acked int32, checked time.Time) {
 	t.Helper()
 	ctx := waitCtx(t)
@@ -142,11 +133,8 @@ func confirmAfterFailedRenewal(t *testing.T, ackOutage time.Duration) (msgs []st
 	return sink.messages(), acks.Load(), checked
 }
 
-// The Ack has only what is left of the lease, and a failed renewal left the
-// deadline where the check put it: 2.7s after the check, 1.2s after the
-// handler returned, not two thirds of the grant. Acks keep failing until
-// 2.9s, so the delivery is given up, though the handler returned only 1.4s
-// before the outage ended.
+// The Ack gets only what is left of the lease (deadline 2.7s after the check),
+// so an outage ending at 2.9s means the delivery is given up.
 func TestAConfirmationHasOnlyWhatIsLeftOfTheLease(t *testing.T) {
 	msgs, acked, checked := confirmAfterFailedRenewal(t, 2900*time.Millisecond)
 	require.Zero(t, acked)
@@ -155,8 +143,7 @@ func TestAConfirmationHasOnlyWhatIsLeftOfTheLease(t *testing.T) {
 		"given up at the deadline the check set")
 }
 
-// The same delivery, with an outage that ends at 1.7s, before the deadline:
-// a retry lands after it and the job is confirmed.
+// With the outage ending at 1.7s, before the deadline, a retry confirms the job.
 func TestALateConfirmationStillLandsBeforeTheDeadline(t *testing.T) {
 	msgs, acked, _ := confirmAfterFailedRenewal(t, 1700*time.Millisecond)
 	require.Equal(t, int32(1), acked)

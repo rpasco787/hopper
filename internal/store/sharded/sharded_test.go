@@ -20,10 +20,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// Three databases on one server stand in for three shards: the routing is
-// what's under test, and each shard is a whole hopper database. Like the
-// postgres package, tests here share the server and must not call
-// t.Parallel().
+// Three databases on one server stand in for three shards. Tests share the
+// server and must not call t.Parallel().
 const testShards = 3
 
 // testLeaderTTL is long enough that no test's leader goes silent for it.
@@ -93,8 +91,7 @@ func ctxT(t *testing.T) context.Context {
 	return ctx
 }
 
-// newSharded empties every shard and returns a sharded store over them,
-// with the shard stores for direct setup and assertions.
+// newSharded empties every shard and returns a sharded store plus the shard stores.
 func newSharded(t *testing.T) (*Store, []*postgres.Store) {
 	t.Helper()
 	var shards []Shard

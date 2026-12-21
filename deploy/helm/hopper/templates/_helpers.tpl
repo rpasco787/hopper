@@ -1,6 +1,4 @@
-{{/* Objects are named <release>-<component>. Truncated so the longest suffix,
-     "-postgres-15" (the last shard's Service, and its StatefulSet pod), stays
-     inside a 63-character label. */}}
+{{/* Truncated so the longest suffix, "-postgres-15", fits a 63-char label. */}}
 {{- define "hopper.fullname" -}}
 {{- .Release.Name | trunc 50 | trimSuffix "-" -}}
 {{- end }}
@@ -27,9 +25,8 @@ sleep fail_n_times cpu_burn
 {{- if not (regexMatch "^https?://[^/:\\s]+:[0-9]+$" (toString $a.prometheusAddress)) }}{{ fail (printf "worker.autoscaling.prometheusAddress (%q) must be http(s)://<host>:<port>" (toString $a.prometheusAddress)) }}{{- end -}}
 {{- end }}
 
-{{/* Selector labels never include a version. Deployment and StatefulSet
-     selectors are immutable, so a label that changed per release would make
-     every upgrade fail. Takes (dict "root" . "component" "broker"). */}}
+{{/* No version here: selectors are immutable, so it would break upgrades.
+     Takes (dict "root" . "component" "broker"). */}}
 {{- define "hopper.selectorLabels" -}}
 app.kubernetes.io/name: hopper
 app.kubernetes.io/instance: {{ .root.Release.Name }}
@@ -48,8 +45,7 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{ .repository }}:{{ .root.Values.image.tag | default .root.Chart.AppVersion }}
 {{- end }}
 
-{{/* The restricted Pod Security Standard, for pods whose images run as a
-     numeric non-root user (Decision 8). */}}
+{{/* The restricted Pod Security Standard; images run as a numeric non-root user. */}}
 {{- define "hopper.podSecurityContext" -}}
 runAsNonRoot: true
 seccompProfile:
@@ -63,9 +59,7 @@ capabilities:
   drop: [ALL]
 {{- end }}
 
-{{/* Fails the render when a shutdown cannot finish inside its grace period.
-     The countdown starts at deletion and includes preStop, so the preStop
-     sleep, the process's shutdown budget and 5s for exit must all fit.
+{{/* Grace counts from deletion, so preStop + shutdown budget + 5s must fit.
      Takes (dict "name" "worker" "v" .Values.worker). */}}
 {{- define "hopper.checkGrace" -}}
 {{- $need := add .v.preStopSleepSeconds .v.shutdownTimeoutSeconds 5 | int -}}
@@ -75,8 +69,7 @@ capabilities:
 {{- end -}}
 {{- end }}
 
-{{/* The host brokers connect to: the bundled StatefulSet's Service, or the
-     CloudNativePG Cluster's read-write Service, which follows its primary. */}}
+{{/* Bundled Service, or the CloudNativePG -rw Service, which follows the primary. */}}
 {{- define "hopper.databaseHost" -}}
 {{- if eq .Values.postgres.mode "cloudnativepg" -}}
 {{ include "hopper.fullname" . }}-db-rw
@@ -85,8 +78,7 @@ capabilities:
 {{- end -}}
 {{- end }}
 
-{{/* Fails the render on a database mode or replication that cannot keep
-     its promise (docs/semantics.md §1), or a shard count out of range. */}}
+{{/* Rejects settings that break the durability promise (docs/semantics.md §1). */}}
 {{- define "hopper.checkPostgres" -}}
 {{- $mode := .Values.postgres.mode -}}
 {{- if not (has $mode (list "bundled" "cloudnativepg")) }}{{ fail (printf "postgres.mode (%q) must be bundled or cloudnativepg" $mode) }}{{- end -}}
@@ -101,14 +93,11 @@ capabilities:
 {{- end -}}
 {{- end }}
 
-{{/* The number of databases jobs are split across (postgres.shards). */}}
 {{- define "hopper.shards" -}}
 {{- .Values.postgres.shards | int -}}
 {{- end }}
 
-{{/* The host brokers reach shard i on when there are several: StatefulSet
-     pod i's own Service, or Cluster i's read-write Service, which follows its
-     primary. Takes (dict "root" . "i" 0). */}}
+{{/* Takes (dict "root" . "i" 0). */}}
 {{- define "hopper.shardHost" -}}
 {{- if eq .root.Values.postgres.mode "cloudnativepg" -}}
 {{ include "hopper.fullname" .root }}-db-{{ .i }}-rw
@@ -117,15 +106,13 @@ capabilities:
 {{- end -}}
 {{- end }}
 
-{{/* A passwordless DSN for host: the broker reads the password from the
-     Secret as PGPASSWORD. Takes (dict "root" . "host" "<host>"). */}}
+{{/* No password: the broker gets PGPASSWORD from the Secret.
+     Takes (dict "root" . "host" "<host>"). */}}
 {{- define "hopper.dsn" -}}
 {{- printf "postgres://%s@%s:5432/%s?sslmode=disable" .root.Values.postgres.user .host .root.Values.postgres.database -}}
 {{- end }}
 
-{{/* HOPPER_SHARD_DSNS: every shard's DSN, space-separated, in shard order.
-     The order is the shard index, which every job ID carries, so it never
-     changes for a release. */}}
+{{/* Space-separated, in shard order: job IDs carry the shard index. */}}
 {{- define "hopper.shardDSNs" -}}
 {{- $dsns := list -}}
 {{- range $i := until (include "hopper.shards" . | int) -}}

@@ -15,9 +15,8 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// streamTracker watches one lease handler from the server side. A client-side
-// Recv error only proves the client's view of the stream ended; whether the
-// handler goroutine itself returned is visible only here.
+// streamTracker watches one lease handler server-side, to prove the handler
+// itself returned, not just the client's view of the stream.
 type streamTracker struct {
 	once    sync.Once
 	entered chan struct{}
@@ -57,9 +56,7 @@ func (tr *streamTracker) waitExited(t *testing.T) error {
 	}
 }
 
-// signalHandler is a slog.Handler that closes a channel when a record with the
-// given message is logged. It gives a test a synchronisation point inside the
-// handler without sleeping.
+// signalHandler is a slog.Handler that closes a channel when msg is logged.
 type signalHandler struct {
 	msg  string
 	once *sync.Once
@@ -90,14 +87,11 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// fakeLeaseStream drives Service.LeaseJobs directly, without gRPC, so a test
-// controls exactly what Recv and Send do. Real transports cannot be told to
-// block a Send at a chosen instant.
+// fakeLeaseStream drives Service.LeaseJobs without gRPC, so a test controls
+// Recv and Send exactly.
 //
-// ctx stands in for the transport context: gRPC cancels it only after the
-// handler returns, so tests cancel it themselves, and only then. Send and Recv
-// both block on it, as the real ones do, which is what lets a test assert that
-// the goroutines the handler leaves behind eventually exit.
+// ctx stands in for the transport context, cancelled only after the handler
+// returns.
 type fakeLeaseStream struct {
 	grpc.ServerStream // nil; only Context is implemented, so any other call panics
 
@@ -116,8 +110,7 @@ func newFakeLeaseStream(t *testing.T, sendFn func(context.Context, *hopperv1.Lea
 	return &fakeLeaseStream{
 		ctx:    ctx,
 		cancel: cancel,
-		// Buffered so a test can queue any number of messages without blocking
-		// on a handler that is deliberately stuck in Send.
+		// Buffered so queueing never blocks on a handler stuck in Send.
 		in:     make(chan *hopperv1.LeaseJobsRequest, 256),
 		sendFn: sendFn,
 	}

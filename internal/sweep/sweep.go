@@ -1,7 +1,6 @@
-// Package sweep runs hopper's background maintenance loops. The reaper takes
-// back expired leases, the promoter makes due jobs leasable, and the janitor
-// deletes finished rows past the retention window. Each underlying statement
-// uses FOR UPDATE SKIP LOCKED, so loops are safe across broker replicas.
+// Package sweep runs hopper's background maintenance loops (reaper, promoter,
+// janitor). Each statement uses FOR UPDATE SKIP LOCKED, so loops are safe
+// across broker replicas.
 package sweep
 
 import (

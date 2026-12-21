@@ -12,10 +12,8 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// TestConformanceKilledWorker: SIGKILL the busiest worker in the middle of a
-// run and start it two seconds later (docs/semantics.md §11 item 1). Every job
-// completes, every repeated start is a killed process's, taken back only when
-// its lease ran out, and exactly one process was cut with a handler unfinished.
+// TestConformanceKilledWorker: SIGKILL the busiest worker mid-run (§11 item 1).
+// Every job completes and every repeat is the killed process's, after its lease.
 func TestConformanceKilledWorker(t *testing.T) {
 	c := conform(t, "kill")
 	run := c.enqueue("kill", 1500, 100)
@@ -34,10 +32,9 @@ func TestConformanceKilledWorker(t *testing.T) {
 		RepeatCauses: []string{accounting.CauseKilled}, MinRepeatGap: 25 * time.Second, Kills: 1}, nil)
 }
 
-// TestConformanceBrokerGoneLongerThanTheLease: SIGKILL the broker the workers
-// dial, for 45 s, under three 45 s handlers (§11 item 2). Nothing can renew
-// or confirm, so each handler must be stopped at its own local deadline, leave
-// its lease unconfirmed, and run again once the broker is back.
+// TestConformanceBrokerGoneLongerThanTheLease: the broker is down 45s under
+// three 45s handlers (§11 item 2); each must stop at its local deadline and
+// run again once the broker is back.
 func TestConformanceBrokerGoneLongerThanTheLease(t *testing.T) {
 	c := conform(t, "broker-gone")
 	run := fmt.Sprintf("broker-gone-%d", time.Now().UnixNano())
@@ -55,10 +52,9 @@ func TestConformanceBrokerGoneLongerThanTheLease(t *testing.T) {
 		RepeatCauses: []string{accounting.CauseLost}, Expired: ids, OutageStart: from, Grant: grant}, nil)
 }
 
-// TestConformanceShortPostgresOutage: PostgreSQL stopped gracefully for about
-// three seconds while six gated deliveries' handlers return (§11 item 3). Their
-// Acks meet the outage and are retried inside the lease: no job runs twice, and
-// each gated job completes under its first lease.
+// TestConformanceShortPostgresOutage: a ~3s PostgreSQL outage while six gated
+// handlers return (§11 item 3); their Acks are retried inside the lease, so
+// each completes under its first lease.
 func TestConformanceShortPostgresOutage(t *testing.T) {
 	c := conform(t, "postgres")
 	run := c.enqueue("postgres", 1500, 100)
@@ -82,11 +78,10 @@ func TestConformanceShortPostgresOutage(t *testing.T) {
 	c.judge("postgres", run, accounting.Expect{Scenario: "postgres", Mode: accounting.ModeExecution, FirstLease: gated}, nil)
 }
 
-// TestConformanceSigtermDrainsCleanly: docker stop on the busiest worker in the
-// middle of a run (§11 item 4). It drains inside its budget and exits 0, every
-// delivery open at the signal ends on a confirmation, and no job runs twice.
-// What the drain left over, as nacked unstarted jobs or leases a worker never
-// received, is reported, not forbidden (D16).
+// TestConformanceSigtermDrainsCleanly: docker stop on the busiest worker
+// (§11 item 4) drains inside its budget, exits 0, and runs no job twice.
+// Leftovers (nacked unstarted jobs, unreceived leases) are reported, not
+// forbidden.
 func TestConformanceSigtermDrainsCleanly(t *testing.T) {
 	c := conform(t, "sigterm")
 	run := c.enqueue("sigterm", 600, 250)
@@ -106,10 +101,8 @@ func TestConformanceSigtermDrainsCleanly(t *testing.T) {
 		Exits: map[string]int{w: 0}, DrainedHandlers: true}, map[string]int{w: exit})
 }
 
-// TestConformanceShutdownDeadlineExceeded: one worker with a two second budget
-// is stopped under two 20 s handlers (§11 item 4). It abandons both, says so on
-// one line with its four counts and once on stderr, and exits 1; both jobs
-// complete later, after their leases ran out.
+// TestConformanceShutdownDeadlineExceeded: a worker with a 2s budget stopped
+// under two 20s handlers (§11 item 4) abandons both, reports it, and exits 1.
 func TestConformanceShutdownDeadlineExceeded(t *testing.T) {
 	c := conform(t, "deadline", "HOPPER_CHAOS_SHUTDOWN_TIMEOUT=2s")
 	c.scale("worker", 1)

@@ -208,8 +208,7 @@ class LifecycleTest {
         assertTrue(lc.forceContext().isCancelled(), "the deadline cancels everything the SDK owns");
         assertEquals(StopReason.SHUTTING_DOWN.text(), lc.forceContext().cancellationCause().getMessage());
 
-        // The counters survive so the abandoned work can still be logged, and the
-        // deliveries can still finish without corrupting them.
+        // Abandoned deliveries can still finish without corrupting the counters.
         acquiring.end();
         running.end();
         confirming.end();
@@ -229,8 +228,7 @@ class LifecycleTest {
         assertFalse(after.acceptHandler(), "once drain wins, user code never starts");
         assertEquals(counts(2, 1, 1, 0), lc.counts());
 
-        // The refused delivery is still active work: it holds its token until its
-        // unstarted nack finishes.
+        // The refused delivery holds its token until its unstarted nack finishes.
         after.confirming();
         assertEquals(counts(2, 0, 1, 1), lc.counts());
         after.end();
@@ -291,11 +289,8 @@ class LifecycleTest {
     }
 
     /**
-     * Pins the one ordering that used to lose a dropped job. An abandoned delivery decrements its
-     * own counters on the way out, and that single decrement both empties the live counts and
-     * closes drained. So by the time await looks, a worker that has just dropped a job is
-     * indistinguishable from one that shut down perfectly, and await reported success. The
-     * verdict has to come from the snapshot taken when the deadline fired.
+     * A delivery unwinding after the deadline empties the live counts and closes drained, so
+     * await must report from the snapshot taken when the deadline fired, not the live counts.
      */
     @Test
     void abandonmentSurvivesADeliveryUnwindingAtTheDeadline() {
@@ -316,8 +311,6 @@ class LifecycleTest {
         assertTrue(got.isPresent(), "a job was dropped; a clean exit would lie about it");
         assertTrue(new WorkerFailedException(null, got.get()).getMessage().contains("1 awaiting confirmation"));
     }
-
-    // --- Java-only ---
 
     @Test
     void theDeadlineStopsRegisteredHandlersAndCancelsTheRootContext() {

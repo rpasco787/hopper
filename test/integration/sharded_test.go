@@ -29,9 +29,8 @@ import (
 
 const testShards = 2
 
-// shardDatabases creates one fresh, migrated database per shard in the
-// shared container, claims each one's identity as cmd/broker does, and drops
-// them all at cleanup. It returns a pool on each, for the test's own checks.
+// shardDatabases creates, migrates and claims one database per shard, dropped
+// at cleanup, and returns a pool on each.
 func shardDatabases(t *testing.T, n int) []*pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()

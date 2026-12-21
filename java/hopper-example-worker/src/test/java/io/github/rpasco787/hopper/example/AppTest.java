@@ -30,9 +30,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * The example worker's run, in process, against the fake broker on loopback: ports of
- * cmd/worker/main_test.go's run tests and the stdout contract of plan §6. The exit codes a
- * signal gives a real JVM are MainProcessTest's.
+ * The example worker's run, in process, against the fake broker: ports of cmd/worker's run tests
+ * and the stdout contract (plan §6). Signal exit codes are in MainProcessTest.
  */
 class AppTest {
     private static final Duration WAIT = Duration.ofSeconds(10);

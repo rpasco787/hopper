@@ -17,10 +17,8 @@ const (
 	msgLeaseRanOut       = "job left unconfirmed; its lease ran out and it will be redelivered"
 )
 
-// terminalMessages end a delivery the SDK took: exactly one of them is the
-// last line a started or unstarted delivery logs, written before its capacity
-// token goes back (worker/confirm.go logConfirmation, worker/execute.go:100,
-// the Java SDK's Execution).
+// terminalMessages end a delivery: exactly one is its last line, written
+// before its capacity token goes back.
 var terminalMessages = map[string]bool{
 	msgJobConfirmed:   true,
 	msgConfirmRefused: true,
@@ -29,10 +27,8 @@ var terminalMessages = map[string]bool{
 	"handler returned after the shutdown deadline; not confirming": true,
 }
 
-// proc is one process's lines, split as Reconcile splits them: each "worker
-// starting" begins a process, and lines before the first belong to process 0.
-// cut is Reconcile's Process.Cut: followed by another process in the same pod
-// without having logged "worker stopped".
+// proc is one process's lines, split as Reconcile splits them; cut matches
+// Process.Cut.
 type proc struct {
 	n        int
 	starting *Line // its "worker starting" line; nil for process 0
@@ -68,12 +64,10 @@ func processesOf(l Log) []proc {
 	return ps
 }
 
-// deliveryKey names one delivery by its logged ids, unparsed.
 type deliveryKey struct{ job, lease string }
 
-// isStructural reports whether a line is one the contract orders: the lines a
-// delivery's shape is made of. Other lines of a delivery (heartbeat losses,
-// debug retries) may fall anywhere between its first line and its terminal one.
+// isStructural reports whether the contract orders this line; other lines of
+// a delivery may fall anywhere between its first and terminal lines.
 func isStructural(msg string) bool {
 	switch msg {
 	case msgJobStarted, msgHandlerFinished, msgUnstartedNack, msgLeaseNotConfirmed:
@@ -82,11 +76,10 @@ func isStructural(msg string) bool {
 	return terminalMessages[msg]
 }
 
-// opens reports whether a line opens a delivery for the concurrency bound.
 func opens(msg string) bool { return msg == msgJobStarted || msg == msgUnstartedNack }
 
-// delivery is one job under one lease in one process: the structural lines it
-// logged, in file order.
+// delivery is one job under one lease in one process, with its structural
+// lines in file order.
 type delivery struct {
 	pod        string
 	proc       int
@@ -116,7 +109,6 @@ func (d *delivery) count(match func(string) bool) (n, first int) {
 func is(msg string) func(string) bool { return func(m string) bool { return m == msg } }
 func isTerminal(m string) bool        { return terminalMessages[m] }
 
-// terminal is the delivery's first terminal line, if it logged one.
 func (d *delivery) terminal() (Line, bool) {
 	for _, l := range d.structural {
 		if terminalMessages[l.Msg] {
@@ -131,9 +123,9 @@ func (d *delivery) endedOnAck() bool {
 	return ok && t.Msg == msgJobConfirmed && t.Operation == "ack"
 }
 
-// shape checks one delivery against §4's three forms. final reports that it
-// is the lease a completed job's row names: a missing terminal line is then
-// reported once, by the row's rule, which says what it means for the Ack.
+// shape checks one delivery against §4's three forms. When final (the
+// completed row's lease), a missing terminal line is left to the row's rule so
+// it is reported once.
 func (d *delivery) shape(final bool) []string {
 	var p []string
 	bad := func(format string, args ...any) { p = append(p, d.name()+": "+fmt.Sprintf(format, args...)) }
@@ -194,21 +186,9 @@ func (d *delivery) shape(final bool) []string {
 	return p
 }
 
-// ContractProblems judges what the workers' logs must say about every
-// delivery of the run's jobs, apart from what the rows prove (the Ack is its
-// row: Reconcile). It implements docs/design/conformance.md, "How a run is
-// judged":
-//   - per process, per delivery (one job under one lease), the structural lines
-//     are started (job started, handler finished, one terminal line), unstarted
-//     (nacking an unstarted job, then a confirmed nack) or unchecked (lease not
-//     confirmed, alone); a process that was cut may stop a delivery part way;
-//   - a completed job's final lease ends on an ack job confirmed, a dead job's
-//     does not, and a cancelled job is never confirmed;
-//   - every line about a run job carries lease_id and queue, and every process
-//     that ran a delivery logged worker starting with a positive concurrency.
-//
-// Only jobs in rows are judged. Problems are sorted and name their pod,
-// process, job and lease.
+// ContractProblems judges the workers' logs for the run's jobs against
+// docs/design/conformance.md, "How a run is judged". Only jobs in rows are
+// judged; problems are sorted.
 func ContractProblems(rows []Row, logs []Log) []string {
 	byID := make(map[uuid.UUID]Row, len(rows))
 	for _, r := range rows {
@@ -223,8 +203,7 @@ func ContractProblems(rows []Row, logs []Log) []string {
 	byJob := map[uuid.UUID][]*delivery{}
 	for _, l := range logs {
 		for _, pr := range processesOf(l) {
-			// missing counts, per message and field, the lines about run jobs that
-			// lack lease_id or queue, so a thousand of them make one problem.
+			// Counted per message and field, so many such lines make one problem.
 			type gap struct {
 				n     int
 				first uuid.UUID
@@ -328,10 +307,8 @@ func ContractProblems(rows []Row, logs []Log) []string {
 	return p
 }
 
-// OpenDeliveries is the number of deliveries open at the end of the last
-// process in l: each opened by its first job started or nacking an unstarted
-// job line and not yet ended by a terminal line, in file order. Task 11's
-// busiest worker is the one with the most.
+// OpenDeliveries is the number of deliveries still open at the end of the
+// last process in l.
 func OpenDeliveries(l Log) int {
 	ps := processesOf(l)
 	if len(ps) == 0 {

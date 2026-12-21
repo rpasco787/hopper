@@ -1,10 +1,5 @@
-# The failover proofs' release (test/k8s): a CloudNativePG Cluster of three
-# instances with one synchronous standby, three workers, and a one-second
-# cron schedule whose pending tick the proofs follow across the crash.
-# Needs the operator:
-#
-#   scripts/kind-cnpg.sh
-#   scripts/kind-up.sh -f deploy/kind/replicated.yaml --timeout 10m
+# The failover proofs' release (test/k8s). The proofs follow the 1s cron tick
+# across the crash. Needs scripts/kind-cnpg.sh first.
 postgres:
   mode: cloudnativepg
   cloudnativepg:

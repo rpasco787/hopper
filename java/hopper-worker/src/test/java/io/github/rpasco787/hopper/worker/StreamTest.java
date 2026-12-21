@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports of worker/stream_test.go, with {@link Spy} as the runner. The four ledger tests were
- * ported in Task 11 (CreditLedgerTest), and the parse test in Task 13 (DeliveryTest).
+ * Ports of worker/stream_test.go, with {@link Spy} as the runner. The ledger tests live in
+ * CreditLedgerTest and the parse test in DeliveryTest.
  */
 class StreamTest {
     private static final Duration BARRIER = Harness.BARRIER;
@@ -92,9 +92,8 @@ class StreamTest {
                 Job broken = Fixture.of("q").proto().toBuilder().setState(JobState.JOB_STATE_AVAILABLE).build();
                 s.deliver(broken, BARRIER);
 
-                // The token comes back, which is only observable because the writer
-                // re-advertises it. Nothing was executed and nothing was mutated: the
-                // identifiers in a malformed message are not trustworthy enough to nack.
+                // The token comes back (seen as re-advertised credit) and nothing is nacked:
+                // a malformed message's identifiers are not trustworthy.
                 s.awaitCredit(1, BARRIER);
                 assertEquals(0, spy.count());
                 assertEquals(List.of(), fake.ackRequests());
@@ -155,16 +154,13 @@ class StreamTest {
             try (var run = Harness.runWorker(w)) {
                 FakeStream s = fake.awaitStream(BARRIER);
 
-                // Spend the only credit on a delivery that holds its token, then send one
-                // more anyway. A real broker never does this; if one did, manufacturing a
-                // token to run the extra job would breach the limit the caller configured.
+                // Spend the only credit on a held delivery, then send one more anyway.
                 s.deliver(Fixture.of("q").proto(), BARRIER);
                 spy.await(BARRIER);
                 s.send(Fixture.of("q").proto());
 
-                // Wait for the worker to end the stream before releasing the held delivery.
-                // Releasing first would return its token, the writer would advertise fresh
-                // credit, and the excess job would become a legitimate delivery.
+                // Don't release before the stream ends: the returned token would make the
+                // excess job a legitimate delivery.
                 s.awaitEnd(BARRIER);
                 FakeStream s2 = fake.awaitStream(BARRIER);
                 assertEquals(0, s2.sub().getCredit(),
@@ -279,9 +275,7 @@ class StreamTest {
     @Test
     void forcedShutdownUsesOneBudgetForTransportAndDeliveries() {
         try (var fake = FakeBroker.start(); var spy = new Spy(true)) {
-            // A broker that never answers the half-close, combined with a delivery that
-            // never finishes. Two sequential budgets would take twice as long, which is
-            // how a container gets killed mid-handler.
+            // A broker that never answers the half-close and a delivery that never finishes.
             fake.onLease((s, ctx) -> new Gate().await(ctx));
             Duration budget = Duration.ofMillis(400);
             var w = Harness.newTestWorker(Harness.builder(fake.channel()).concurrency(1).shutdownTimeout(budget),
@@ -306,11 +300,7 @@ class StreamTest {
         }
     }
 
-    /**
-     * Each stream matches deliveries only to its own credit. Credit left unspent on a stream that
-     * ended is not carried over, so the first delivery on the next stream is matched to that
-     * stream's subscription, sent after the old one ended.
-     */
+    /** Unspent credit is not carried over: the next stream's deliveries match its own subscription. */
     @Test
     void aReconnectResetsTheCreditAccounting() {
         var time = new ManualTimeSource(1_000_000_000L);

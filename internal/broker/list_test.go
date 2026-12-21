@@ -19,8 +19,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// keysetStore is a fake ListJobs with real keyset semantics over a mutable set
-// of jobs, so traversal tests exercise the cursor rather than a canned script.
+// keysetStore is a fake ListJobs with real keyset semantics.
 type keysetStore struct {
 	mu   sync.Mutex
 	jobs []store.Job // kept sorted by ID
@@ -125,8 +124,7 @@ func TestListJobsLimitDefaultsAndClamps(t *testing.T) {
 	}
 }
 
-// TestListJobsNextPageToken: a full page hands back the last id as the cursor;
-// a short page, including an empty one, ends the traversal.
+// A full page returns its last id as the token; a short or empty page ends.
 func TestListJobsNextPageToken(t *testing.T) {
 	t.Parallel()
 
@@ -149,9 +147,8 @@ func TestListJobsNextPageToken(t *testing.T) {
 	require.Empty(t, empty.GetNextPageToken())
 }
 
-// TestListJobsTraversalCoversEveryRow threads the token through the RPC until
-// it comes back empty. An exact multiple of the page size yields one final
-// empty page, as the proto comment says it may.
+// Paging through returns every row once; an exact multiple of the page size
+// may end with one empty page.
 func TestListJobsTraversalCoversEveryRow(t *testing.T) {
 	t.Parallel()
 
@@ -181,9 +178,7 @@ func TestListJobsTraversalCoversEveryRow(t *testing.T) {
 	}
 }
 
-// TestListJobsSurvivesDeletionBetweenPages: the row the token names is deleted
-// after page one. The cursor is data, not server state, so page two carries on
-// with the rows after it and nothing is skipped.
+// Deleting the row the token names skips nothing on the next page.
 func TestListJobsSurvivesDeletionBetweenPages(t *testing.T) {
 	t.Parallel()
 
@@ -201,9 +196,7 @@ func TestListJobsSurvivesDeletionBetweenPages(t *testing.T) {
 	require.Len(t, rest.GetJobs(), 3, "the three rows after the deleted cursor")
 }
 
-// TestListJobsInvalidRequestsNeverReachTheStore: every one of these is the
-// caller's mistake and must be reported as such, not as an Internal from a
-// query that was never going to make sense.
+// Invalid requests get InvalidArgument without reaching the store.
 func TestListJobsInvalidRequestsNeverReachTheStore(t *testing.T) {
 	t.Parallel()
 
@@ -247,9 +240,7 @@ func TestListJobsStoreFailureIsInternalAndSaysNothingElse(t *testing.T) {
 	require.NotContains(t, err.Error(), "SQLSTATE")
 }
 
-// TestListJobsPageTooLargeIsResourceExhausted: a page of fat payloads can pass
-// the 4 MiB ceiling even at a legal limit. The caller's remedy, documented on
-// the field, is a smaller limit, which works.
+// A page over the message ceiling is ResourceExhausted; a smaller limit works.
 func TestListJobsPageTooLargeIsResourceExhausted(t *testing.T) {
 	t.Parallel()
 

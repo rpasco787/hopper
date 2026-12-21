@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// Peak is the most deliveries one worker process had open at once, judged
-// from its log, against the concurrency it logged at its start.
+// Peak is the most deliveries one worker process had open at once, per its log.
 type Peak struct {
 	Pod         string
 	Process     int // Process.N
@@ -16,17 +15,11 @@ type Peak struct {
 }
 
 // ConcurrencyProblems checks the concurrency bound (docs/semantics.md §4)
-// from the logs. A delivery is open from its first line among "job started"
-// and "nacking an unstarted job" until its terminal line, in the order its
-// process wrote them; a killed process leaves its deliveries open until its
-// log ends. That interval lies inside the time the delivery's capacity token
-// is held: the token left the pool when its credit was sent, and returns only
-// after the terminal line is written. So more open deliveries than the
-// process's concurrency proves a violation. No more proves the bound only for
-// the part of each token's life the log shows: not for credit outstanding,
-// and not for an ownership check in progress (docs/design/conformance.md).
-// Lines are counted in file order, which is the order each SDK wrote them,
-// not by their times.
+// from the logs. A delivery is open from its first start/unstarted-nack line
+// to its terminal line (or log end if killed), which lies inside its token's
+// hold time, so exceeding concurrency proves a violation; staying within it
+// does not cover outstanding credit (docs/design/conformance.md). Lines are
+// counted in file order, not by time.
 func ConcurrencyProblems(logs []Log) ([]Peak, []string) {
 	var peaks []Peak
 	var p []string
@@ -71,5 +64,4 @@ func ConcurrencyProblems(logs []Log) ([]Peak, []string) {
 	return peaks, p
 }
 
-// leaseKeyText names one delivery by its logged ids, unparsed.
 type leaseKeyText struct{ job, lease string }

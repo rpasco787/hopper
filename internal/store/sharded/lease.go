@@ -8,16 +8,12 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// Lease visits the healthy shards from a rotating start and asks each only for
+// Lease visits healthy shards from a rotating start, asking each only for
 // what is still missing, so the total never exceeds n (the credit invariant,
-// docs/design/credit-anchored-freshness.md). Rows come back in shard order:
-// priority and run_at order hold within a shard (docs/semantics.md §9).
+// docs/design/credit-anchored-freshness.md). Order holds only within a shard.
 //
-// A shard that fails is skipped. The rows other shards returned are still
-// returned, with no error, and the failure is an error only when no shard
-// answered, so one shard down never ends a stream. Rows a failed shard may
-// have leased are never sent, and its reaper takes them back as after any
-// failed lease (§11.5).
+// A failing shard is skipped; it is an error only when no shard answered.
+// Rows it may have leased are reaped (§11.5).
 func (s *Store) Lease(ctx context.Context, queues []string, n int, leaseDur time.Duration, workerID string) ([]store.Job, error) {
 	if len(queues) == 0 || n <= 0 {
 		return nil, nil

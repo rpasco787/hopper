@@ -37,8 +37,7 @@ public interface SubscriptionOrBuilder extends
 
   /**
    * <pre>
-   * worker_id is recorded on leased rows for observability only. It is never
-   * used for authorization; the lease_id is the only token that matters.
+   * worker_id is for observability only; lease_id is the only lease token.
    * </pre>
    *
    * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -47,8 +46,7 @@ public interface SubscriptionOrBuilder extends
   java.lang.String getWorkerId();
   /**
    * <pre>
-   * worker_id is recorded on leased rows for observability only. It is never
-   * used for authorization; the lease_id is the only token that matters.
+   * worker_id is for observability only; lease_id is the only lease token.
    * </pre>
    *
    * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -86,9 +84,8 @@ public interface SubscriptionOrBuilder extends
 
   /**
    * <pre>
-   * credit is free worker capacity now, after subtracting handlers still
-   * running from a previous stream. Further credits return freed slots.
-   * This is cooperative flow control, not a delivery acknowledgment.
+   * credit is free handler capacity, excluding handlers still running from a
+   * previous stream.
    * </pre>
    *
    * <code>uint32 credit = 4 [json_name = "credit"];</code>

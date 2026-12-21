@@ -7,11 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 /**
- * A job to enqueue: what a producer sends. Immutable; build one with
- * {@link #builder(String)}.
- *
- * <p>The payload is raw JSON, sent as given (Decision D33): the client has no JSON
- * dependency and does not re-encode. The broker checks the syntax.
+ * An immutable job to enqueue; build one with {@link #builder(String)}. The payload is
+ * raw JSON, sent as given; the broker checks the syntax.
  */
 public final class NewJob {
     private static final int PRIORITY_MIN = Short.MIN_VALUE;
@@ -27,7 +24,7 @@ public final class NewJob {
         return new Builder(queue);
     }
 
-    /** The wire form. Package-private: proto types stay out of calling code. */
+    /** Package-private so proto types stay out of calling code. */
     JobSpec toSpec() {
         return spec;
     }
@@ -94,16 +91,13 @@ public final class NewJob {
             return this;
         }
 
-        /**
-         * Unset means no deduplication. Set it and an enqueue becomes safe to retry: the
-         * second call returns the first job with {@code deduplicated} set.
-         */
+        /** Makes an enqueue safe to retry: a repeat returns the first job, marked deduplicated. */
         public Builder idempotencyKey(String key) {
             this.idempotencyKey = key;
             return this;
         }
 
-        /** @throws IllegalArgumentException if the queue is missing, the priority does not fit 16 bits, or maxAttempts is negative */
+        /** Throws IllegalArgumentException for a missing queue, out-of-range priority or negative maxAttempts. */
         public NewJob build() {
             if (queue == null || queue.isEmpty()) {
                 throw new IllegalArgumentException("queue is required");

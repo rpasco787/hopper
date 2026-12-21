@@ -7,8 +7,7 @@ package io.github.rpasco787.hopper.proto.v1;
 
 /**
  * <pre>
- * Subscription opens a lease stream. It must be the first message on the
- * stream; anything else is InvalidArgument.
+ * Subscription must be the first message on a lease stream.
  * </pre>
  *
  * Protobuf type {@code hopper.v1.Subscription}
@@ -99,8 +98,7 @@ private static final long serialVersionUID = 0L;
   private volatile java.lang.Object workerId_ = "";
   /**
    * <pre>
-   * worker_id is recorded on leased rows for observability only. It is never
-   * used for authorization; the lease_id is the only token that matters.
+   * worker_id is for observability only; lease_id is the only lease token.
    * </pre>
    *
    * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -121,8 +119,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * worker_id is recorded on leased rows for observability only. It is never
-   * used for authorization; the lease_id is the only token that matters.
+   * worker_id is for observability only; lease_id is the only lease token.
    * </pre>
    *
    * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -185,9 +182,8 @@ private static final long serialVersionUID = 0L;
   private int credit_ = 0;
   /**
    * <pre>
-   * credit is free worker capacity now, after subtracting handlers still
-   * running from a previous stream. Further credits return freed slots.
-   * This is cooperative flow control, not a delivery acknowledgment.
+   * credit is free handler capacity, excluding handlers still running from a
+   * previous stream.
    * </pre>
    *
    * <code>uint32 credit = 4 [json_name = "credit"];</code>
@@ -404,8 +400,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * Subscription opens a lease stream. It must be the first message on the
-   * stream; anything else is InvalidArgument.
+   * Subscription must be the first message on a lease stream.
    * </pre>
    *
    * Protobuf type {@code hopper.v1.Subscription}
@@ -719,8 +714,7 @@ private static final long serialVersionUID = 0L;
     private java.lang.Object workerId_ = "";
     /**
      * <pre>
-     * worker_id is recorded on leased rows for observability only. It is never
-     * used for authorization; the lease_id is the only token that matters.
+     * worker_id is for observability only; lease_id is the only lease token.
      * </pre>
      *
      * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -740,8 +734,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * worker_id is recorded on leased rows for observability only. It is never
-     * used for authorization; the lease_id is the only token that matters.
+     * worker_id is for observability only; lease_id is the only lease token.
      * </pre>
      *
      * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -762,8 +755,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * worker_id is recorded on leased rows for observability only. It is never
-     * used for authorization; the lease_id is the only token that matters.
+     * worker_id is for observability only; lease_id is the only lease token.
      * </pre>
      *
      * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -780,8 +772,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * worker_id is recorded on leased rows for observability only. It is never
-     * used for authorization; the lease_id is the only token that matters.
+     * worker_id is for observability only; lease_id is the only lease token.
      * </pre>
      *
      * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -795,8 +786,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * worker_id is recorded on leased rows for observability only. It is never
-     * used for authorization; the lease_id is the only token that matters.
+     * worker_id is for observability only; lease_id is the only lease token.
      * </pre>
      *
      * <code>string worker_id = 2 [json_name = "workerId"];</code>
@@ -971,9 +961,8 @@ private static final long serialVersionUID = 0L;
     private int credit_ ;
     /**
      * <pre>
-     * credit is free worker capacity now, after subtracting handlers still
-     * running from a previous stream. Further credits return freed slots.
-     * This is cooperative flow control, not a delivery acknowledgment.
+     * credit is free handler capacity, excluding handlers still running from a
+     * previous stream.
      * </pre>
      *
      * <code>uint32 credit = 4 [json_name = "credit"];</code>
@@ -985,9 +974,8 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * credit is free worker capacity now, after subtracting handlers still
-     * running from a previous stream. Further credits return freed slots.
-     * This is cooperative flow control, not a delivery acknowledgment.
+     * credit is free handler capacity, excluding handlers still running from a
+     * previous stream.
      * </pre>
      *
      * <code>uint32 credit = 4 [json_name = "credit"];</code>
@@ -1003,9 +991,8 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * credit is free worker capacity now, after subtracting handlers still
-     * running from a previous stream. Further credits return freed slots.
-     * This is cooperative flow control, not a delivery acknowledgment.
+     * credit is free handler capacity, excluding handlers still running from a
+     * previous stream.
      * </pre>
      *
      * <code>uint32 credit = 4 [json_name = "credit"];</code>

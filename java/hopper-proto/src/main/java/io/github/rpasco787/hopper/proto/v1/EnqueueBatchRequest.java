@@ -7,10 +7,8 @@ package io.github.rpasco787.hopper.proto.v1;
 
 /**
  * <pre>
- * EnqueueBatchRequest is non-atomic. Broker validation runs before writes;
- * PostgreSQL can reject additional inputs after earlier items commit. A store
- * or response-size failure does not imply rollback. Retry with stable keys;
- * deduplication lasts only while the corresponding rows exist.
+ * EnqueueBatchRequest is not atomic: an error can follow committed items, so
+ * retry with stable idempotency keys.
  * </pre>
  *
  * Protobuf type {@code hopper.v1.EnqueueBatchRequest}
@@ -267,10 +265,8 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * EnqueueBatchRequest is non-atomic. Broker validation runs before writes;
-   * PostgreSQL can reject additional inputs after earlier items commit. A store
-   * or response-size failure does not imply rollback. Retry with stable keys;
-   * deduplication lasts only while the corresponding rows exist.
+   * EnqueueBatchRequest is not atomic: an error can follow committed items, so
+   * retry with stable idempotency keys.
    * </pre>
    *
    * Protobuf type {@code hopper.v1.EnqueueBatchRequest}

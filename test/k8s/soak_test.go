@@ -137,9 +137,8 @@ func faultSchedule(duration, killEvery, restartEvery time.Duration, failoverAt f
 	return out
 }
 
-// soakLogBytesPerJob is about what workers log per job: three lines (job
-// started, handler finished, job confirmed) of about 300 bytes. The kind
-// rehearsal measured 880.
+// soakLogBytesPerJob is about what workers log per job: three lines of about
+// 300 bytes (the kind rehearsal measured 880).
 const soakLogBytesPerJob = 900
 
 // quantityBytes reads a byte quantity as the kubelet writes one: 10Mi, 1Gi,
@@ -166,11 +165,9 @@ func TestQuantityBytes(t *testing.T) {
 }
 
 // logRotation reads containerLogMaxSize from the kubelet of every node that
-// runs a worker. A kubelet rotates a container's log at that size, and
-// `kubectl logs --follow` can miss the lines written as it does, which the
-// accounting would report as a capture that is incomplete. need is what one
-// worker may log in the run: twice its share, since the lease streams don't
-// spread work evenly.
+// runs a worker. `kubectl logs --follow` can miss lines at a rotation, which
+// the accounting would report as an incomplete capture. need is twice a
+// worker's share of the run's logs, since lease streams spread work unevenly.
 func logRotation(t *testing.T, c *cluster, workers string, cfg soakConfig, nworkers int) (size string, enough bool) {
 	t.Helper()
 	need := int64(cfg.rate*cfg.duration.Seconds()) * soakLogBytesPerJob * 2 / int64(nworkers)
@@ -340,12 +337,9 @@ func (pf *portForward) alive() bool {
 	}
 }
 
-// brokerProxy is a local address that always reaches a serving broker. A
-// port-forward to a Service sticks to one pod and dies with it, which a
-// rolling restart of the brokers would make permanent. The proxy forwards to
-// one ready broker pod at a time, and as soon as that pod is deleted or stops
-// being ready it forwards new connections to another, leaving open ones on
-// the old forward until it ends.
+// brokerProxy is a local address that always reaches a ready broker. A Service
+// port-forward sticks to one pod and dies with it; the proxy moves new
+// connections to another ready pod and leaves open ones on the old forward.
 type brokerProxy struct {
 	c        *cluster
 	selector string
@@ -586,13 +580,11 @@ func (s *shardDB) mustPool(t *testing.T) *pgxpool.Pool {
 	return nil
 }
 
-// openLoop offers keyed sleep jobs at a fixed rate, whatever the brokers
-// answer: a ticker starts a call every 1/rate, at most inflight at once, and
-// a call that can't start then is counted as behind and never queued. A
-// failed call is in doubt and is retried under its key until answered, as
-// producer does, holding its slot. Each chunk of keys has its own run name,
-// and every acknowledgement is appended to that chunk's file as it arrives,
-// so memory stays flat and the evidence outlives a crashed harness.
+// openLoop offers keyed sleep jobs at a fixed rate whatever the brokers
+// answer: at most inflight calls at once, and a call that can't start is
+// counted as behind, never queued. A failed call is retried under its key
+// until answered, as producer does. Each chunk has its own run name, and
+// acknowledgements are appended to its file as they arrive.
 type openLoop struct {
 	clients  []*client.Client
 	payload  json.RawMessage
@@ -1012,9 +1004,8 @@ func (s *soak) shardCluster(i int) (*replicatedDB, error) {
 	return &replicatedDB{c: s.c, name: strings.TrimSuffix(s.dbs[i].host, "-rw")}, nil
 }
 
-// failover crashes shard i's primary as Phase 2's proofs do (a SIGKILL
-// through the node's runtime, then a forced delete so the operator promotes a
-// standby rather than restart the instance) and waits for a new primary.
+// failover crashes shard i's primary like the failover proofs (SIGKILL, then
+// forced delete so the operator promotes a standby) and waits for a new primary.
 func (s *soak) failover(ctx context.Context, i int) (target, detail string, err error) {
 	db, err := s.shardCluster(i)
 	if err != nil {
@@ -1277,12 +1268,10 @@ type soakReport struct {
 	Chunks            []chunkReport  `json:"chunks"`
 }
 
-// TestSoak runs keyed jobs at a fixed offered rate for HOPPER_SOAK_DURATION
-// while killing workers, restarting brokers and, on CloudNativePG, failing
-// one shard over, then drains and holds every chunk of the run to zero lost
-// and zero unexplained (doc.go has the knobs). Evidence goes to
-// HOPPER_PROOF_DIR/<run>: events.csv, timeline.csv, acked-<n>.txt, the
-// workers' logs, report.json, summary.md and three SVGs.
+// TestSoak runs keyed jobs at a fixed rate for HOPPER_SOAK_DURATION while
+// killing workers, restarting brokers and, on CloudNativePG, failing one shard
+// over, then drains and requires zero lost and zero unexplained per chunk
+// (knobs in doc.go). Evidence goes to HOPPER_PROOF_DIR/<run>.
 func TestSoak(t *testing.T) {
 	cfg := soakSettings(t)
 	c := newCluster(t)

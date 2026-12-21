@@ -34,21 +34,16 @@ import (
 // project is the Compose project every test runs in, one test at a time.
 const project = "hopper-chaos"
 
-// workerImage is the worker image the stack runs, from
-// HOPPER_CONFORMANCE_WORKER. Empty is the Go worker built from the working
-// tree, which is all the chaos suite ran before Phase 3c. Any other value is
-// an image that already exists, such as hopper-example-worker:dev: the suite
-// runs it as the worker service and never builds it
-// (docs/design/conformance.md).
+// workerImage is the image from HOPPER_CONFORMANCE_WORKER. Empty means the Go
+// worker built from the tree; otherwise an existing image run as the worker
+// service and never built.
 var workerImage = os.Getenv("HOPPER_CONFORMANCE_WORKER")
 
-// composeFiles are the files TestMain builds from. A second shard adds no
-// image, so one shard's files build everything every stack runs.
+// composeFiles are the files TestMain builds from; extra shards add no image.
 var composeFiles = stackFiles(workerImage, 1)
 
-// stackFiles are docker-compose.yml with the suite's changes merged over it,
-// worker-image.yaml over both when a worker image is named, and shards.yaml
-// over those when the stack runs two shards.
+// stackFiles is docker-compose.yml plus compose.yaml, with worker-image.yaml
+// when an image is named and shards.yaml for two shards.
 func stackFiles(image string, shards int) []string {
 	files := []string{"-f", "../../docker-compose.yml", "-f", "compose.yaml"}
 	if image != "" {
@@ -60,10 +55,8 @@ func stackFiles(image string, shards int) []string {
 	return files
 }
 
-// shardsSetting is how many PostgreSQL shards a stack runs:
-// HOPPER_CHAOS_SHARDS from the test's own env if it sets one, which is how a
-// test forces shards whatever the suite's setting, and from the suite's
-// environment otherwise. One is the default; only 1 and 2 are allowed.
+// shardsSetting is how many PostgreSQL shards a stack runs (1 or 2): the test's
+// own HOPPER_CHAOS_SHARDS if set, else the suite's.
 func shardsSetting(t *testing.T, env []string) int {
 	t.Helper()
 	v := setting("HOPPER_CHAOS_SHARDS", "1")
@@ -78,9 +71,8 @@ func shardsSetting(t *testing.T, env []string) int {
 	return n
 }
 
-// buildServices are what TestMain builds from the working tree: both brokers,
-// and the Go worker, as the worker service or, when another image runs as
-// that, as worker-go beside it for the mixed fleet.
+// buildServices are what TestMain builds: both brokers and the Go worker, as
+// worker-go when another image is the worker.
 func buildServices(image string) []string {
 	if image == "" {
 		return []string{"broker", "broker-standby", "worker"}
@@ -88,10 +80,8 @@ func buildServices(image string) []string {
 	return []string{"broker", "broker-standby", "worker-go"}
 }
 
-// Limits on every external call. Each is generous for its operation. Together
-// they make every call return, so a failure reaches the test's cleanup, which
-// saves the evidence and removes the stack, instead of the test binary's
-// -timeout, which kills the process without running any cleanup.
+// Limits on every external call, so a failure reaches the test's cleanup
+// rather than the binary's -timeout, which skips it.
 const (
 	quickLimit  = 30 * time.Second // docker ps, inspect, kill
 	startLimit  = time.Minute      // docker start
@@ -103,18 +93,15 @@ const (
 	dbLimit     = 5 * time.Second  // one query, ping or connection attempt
 	reportLimit = time.Minute      // reading a run's rows
 	rpcLimit    = 30 * time.Second // one enqueue call
-	// cleanupReserve is held back from the test binary's deadline, and is
-	// cleanup's own budget for saving logs and downing the stack.
+	// cleanupReserve is held back from the binary's deadline for cleanup.
 	cleanupReserve = 5 * time.Minute
 )
 
-// TestMain builds the broker and worker images from the working tree once, so
-// every test runs the code under test rather than an image left over from
-// another build. A worker image named by HOPPER_CONFORMANCE_WORKER is checked
-// for, not built: the suite runs it as it is.
+// TestMain builds the images from the working tree once. A named worker image
+// is only checked for.
 func TestMain(m *testing.M) {
 	if workerImage != "" {
-		// The suite runs this image and never builds it, so it must be there.
+		// Never built by the suite, so it must exist.
 		out, err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", workerImage).CombinedOutput()
 		if err != nil {
 			log.Fatalf("HOPPER_CONFORMANCE_WORKER=%s: %v: %s; build it first (scripts/conformance.sh java does)",
@@ -145,17 +132,15 @@ func portEnv(pg, broker, standby, pg1 string) []string {
 // two brokers and three workers, published on loopback ports chosen for it.
 type stack struct {
 	t *testing.T
-	// ctx bounds everything the test does. It ends cleanupReserve before the
-	// test binary's deadline, so an operation that runs out of time fails the
-	// test while cleanup still has time to run.
+	// ctx ends cleanupReserve before the binary's deadline, so a timeout fails
+	// the test while cleanup can still run.
 	ctx   context.Context
 	dir   string // this test's evidence
 	env   []string
 	files []string // the Compose files, for this stack's shard count
 
-	// dsns and dbs reach each shard's PostgreSQL from the host, in shard
-	// order; an unsharded stack has one. dsn and db are shard 0's, which is
-	// the "postgres" service the outage tests stop and the probe watches.
+	// dsns and dbs reach each shard from the host, in shard order. dsn and db are
+	// shard 0's, the "postgres" service the outage tests stop.
 	dsns                    []string
 	dbs                     []*pgxpool.Pool
 	dsn                     string
@@ -166,11 +151,9 @@ type stack struct {
 	events *os.File // every action taken, with its time
 }
 
-// up starts a fresh stack for one test and removes it when the test ends,
-// saving every container's log into the evidence directory first, pass or
-// fail. env adds variables to every Compose command, for the opt-ins in
-// compose.yaml; HOPPER_CHAOS_SHARDS=2 in env runs the stack over two shards
-// whatever the suite's setting (shardsSetting).
+// up starts a fresh stack and removes it when the test ends, saving every
+// container's log first. env adds Compose variables; HOPPER_CHAOS_SHARDS=2
+// forces two shards (shardsSetting).
 func up(t *testing.T, name string, env ...string) *stack {
 	t.Helper()
 	deadline, ok := t.Deadline()
@@ -199,8 +182,7 @@ func up(t *testing.T, name string, env ...string) *stack {
 	}
 	s.dsn = s.dsns[0]
 
-	// A previous run that was interrupted may have left the project behind,
-	// sharded or not, so this down names every service a stack can have.
+	// Clears a project an interrupted run may have left, sharded or not.
 	func() {
 		ctx, cancel := s.within(downLimit)
 		defer cancel()
@@ -261,9 +243,8 @@ func (s *stack) within(limit time.Duration) (context.Context, context.CancelFunc
 	return context.WithTimeout(s.ctx, limit)
 }
 
-// eventually is require.Eventually with its timeout cut to what is left of
-// the test's budget. Every condition must itself be bounded: Eventually stops
-// waiting at its timeout, but cannot stop a condition that never returns.
+// eventually is require.Eventually with its timeout cut to the test's remaining
+// budget. The condition itself must be bounded.
 func (s *stack) eventually(cond func() bool, timeout, tick time.Duration, msg string, args ...any) {
 	s.t.Helper()
 	if d, ok := s.ctx.Deadline(); ok {
@@ -272,9 +253,8 @@ func (s *stack) eventually(cond func() bool, timeout, tick time.Duration, msg st
 	require.Eventually(s.t, cond, timeout, tick, append([]any{msg}, args...)...)
 }
 
-// output runs the docker CLI under ctx with the stack's port variables and
-// returns its trimmed stdout. It never fails the test, so conditions and
-// cleanup can call it.
+// output runs the docker CLI under ctx and returns trimmed stdout. Never fails
+// the test.
 func (s *stack) output(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = append(os.Environ(), s.env...)
@@ -338,8 +318,7 @@ func (s *stack) kill(c string) { s.act(quickLimit, "kill", c, "kill", "--signal"
 // start starts a stopped container again in place: same name, same log.
 func (s *stack) start(c string) { s.act(startLimit, "start", c, "start", c) }
 
-// stop stops a container gracefully: its image's stop signal, then SIGKILL
-// after its grace period.
+// stop stops a container gracefully (stop signal, then SIGKILL after grace).
 func (s *stack) stop(c string) { s.act(stopLimit, "stop", c, "stop", c) }
 
 // restart is stop, then start.
@@ -351,8 +330,7 @@ func (s *stack) startedAt(c string) string {
 	return s.run(quickLimit, "inspect", "--format", "{{.State.StartedAt}}", c)
 }
 
-// rawLog is a container's whole log, stdout and stderr, across every process
-// it has run.
+// rawLog is a container's whole log across every process it has run.
 func (s *stack) rawLog(ctx context.Context, c string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", "logs", c)
 	cmd.WaitDelay = 5 * time.Second
@@ -457,9 +435,7 @@ func (s *stack) client(addr string) *client.Client {
 }
 
 // enqueue adds a run of n sleep jobs of ms each, keyed <run>-<i>, and returns
-// the run's name. max_attempts is high on purpose: what a chaos test measures
-// is whether each job completes and how often its handler ran, and a job that
-// several kills happened to catch must not dead-letter out of the run.
+// the run name. max_attempts is high so kills never dead-letter a job.
 func (s *stack) enqueue(name string, n, ms int) string {
 	s.t.Helper()
 	run := fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
@@ -482,15 +458,10 @@ func (s *stack) enqueue(name string, n, ms int) string {
 	return run
 }
 
-// gate enqueues n jobs of ms each into the run, at a priority that puts them
-// ahead of its backlog, and waits until every one has started: deliveries sure
-// to be running when the test next breaks something. It returns their ids.
-//
-// Every gated job lives on shard 0, the database the outage tests stop: its
-// key is chosen so store.KeyShard routes it there. With two shards, a gated
-// job on shard 1 would never meet the outage, and the claims the tests make
-// of every gated job (its Ack met the outage, it ran again) would not hold of
-// it. With one database every key is shard 0's, so the keys are unchanged.
+// gate enqueues n jobs ahead of the run's backlog and waits until all have
+// started, so they are running when the test next breaks something. It returns
+// their ids. Keys are chosen so store.KeyShard routes every one to shard 0, the
+// database the outage tests stop.
 func (s *stack) gate(run string, n, ms int) []string {
 	s.t.Helper()
 	jobs := make([]client.Job, 0, n)
@@ -514,9 +485,8 @@ func (s *stack) gate(run string, n, ms int) []string {
 	return ids
 }
 
-// queryAll runs sql on every shard and calls scan on each row, shard by
-// shard. Every reader of jobs goes through it: a job lives on exactly one
-// shard, so rows never repeat.
+// queryAll runs sql on every shard and calls scan on each row. A job lives on
+// one shard, so rows never repeat.
 func (s *stack) queryAll(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
 	for i, db := range s.dbs {
 		rows, err := db.Query(ctx, sql, args...)
@@ -589,10 +559,8 @@ func (s *stack) waitDatabase() {
 	}, 2*time.Minute, 100*time.Millisecond, "PostgreSQL never came back")
 }
 
-// probe opens a new PostgreSQL session every 100ms, as a broker reconnecting
-// after an outage must, and records when that stopped and started working.
-// It measures unreachability from the host's published port, which is close
-// to, but not the same as, what the brokers see on the Compose network.
+// probe opens a new PostgreSQL session every 100ms and records when that
+// stopped and started working, as seen from the host's published port.
 type probe struct {
 	recovered chan struct{} // closed after the first successful post-outage sample
 	cancel    context.CancelFunc
@@ -600,9 +568,8 @@ type probe struct {
 	w         probeWindow // written by the probing goroutine; read after done
 }
 
-// probeWindow brackets how long new sessions failed. The true interval lies
-// between LastFail-FirstFail and Recovered-LastOK; each probe takes up to its
-// 1s connect limit on top of the 100ms period.
+// probeWindow brackets how long new sessions failed; each probe adds up to its
+// 1s connect limit to the 100ms period.
 type probeWindow struct{ LastOK, FirstFail, LastFail, Recovered time.Time }
 
 func (w probeWindow) String() string {
@@ -660,9 +627,8 @@ func (s *stack) startProbe() *probe {
 	return p
 }
 
-// stop ends the probe. A probe that saw the outage is given a few seconds to
-// take its first successful sample first, since the suite's own pool can
-// reconnect before the probe's next tick; one that saw nothing waits the same.
+// stop ends the probe, first giving it a few seconds to take a successful
+// sample, since the suite's pool can reconnect before its next tick.
 func (p *probe) stop() probeWindow {
 	select {
 	case <-p.recovered:

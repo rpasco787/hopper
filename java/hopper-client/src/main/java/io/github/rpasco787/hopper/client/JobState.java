@@ -9,10 +9,7 @@ public enum JobState {
     CANCELLED,
     DEAD;
 
-    /**
-     * @throws IllegalStateException for {@code JOB_STATE_UNSPECIFIED}, proto3's zero value, which
-     *     is never stored, and for a state this client does not know (a newer broker)
-     */
+    /** Throws IllegalStateException for UNSPECIFIED (never stored) or a state unknown to this client. */
     static JobState fromProto(io.github.rpasco787.hopper.proto.v1.JobState state) {
         return switch (state) {
             case JOB_STATE_SCHEDULED -> SCHEDULED;

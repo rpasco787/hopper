@@ -21,8 +21,7 @@ import (
 	workersdk "github.com/rpasco787/hopper/worker"
 )
 
-// outageDB is a database of its own on the shared server, so a test can make
-// it unreachable without touching the database every other test uses.
+// outageDB is a separate database on the shared server that a test can make unreachable.
 type outageDB struct {
 	name string
 	pool *pgxpool.Pool // the broker's pool; its sessions are named hopper-outage
@@ -64,8 +63,7 @@ func newOutageDB(t *testing.T) *outageDB {
 	return db
 }
 
-// refuse makes the database unreachable the way a restart does: new
-// connections are refused and every open one is terminated.
+// refuse mimics a restart: new connections are refused and open ones terminated.
 func (db *outageDB) refuse(t *testing.T) {
 	t.Helper()
 	ctx, cancel := outageContext(t)
@@ -84,8 +82,7 @@ func (db *outageDB) restore(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// gatedHandler runs until released, and records how often it started and
-// whether its context was ever cancelled.
+// gatedHandler runs until released, recording starts and cancellation.
 type gatedHandler struct {
 	runs      atomic.Int32
 	started   chan struct{}
@@ -109,8 +106,8 @@ func (h *gatedHandler) handle(ctx context.Context, _ workersdk.Job) error {
 	}
 }
 
-// completedOnce waits for the job to complete and checks it did so on its
-// first lease, with the handler started once and never cancelled.
+// completedOnce waits for the job to complete on its first lease, with one
+// uncancelled handler run.
 func completedOnce(t *testing.T, st store.Store, id uuid.UUID, h *gatedHandler) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -132,10 +129,8 @@ func completedOnce(t *testing.T, st store.Store, id uuid.UUID, h *gatedHandler) 
 	}
 }
 
-// An Ack that meets a database outage is retried until the database is back,
-// so the job completes on its first lease. Before the broker reported the
-// outage as UNAVAILABLE, the SDK treated the INTERNAL answer as final, gave
-// the delivery up, and the job ran again after its lease expired.
+// An Ack that meets a database outage gets UNAVAILABLE and is retried until the
+// database is back, so the job completes on its first lease.
 func TestAckRidesOutADatabaseOutage(t *testing.T) {
 	ctx := ctxT(t)
 	db := newOutageDB(t)
@@ -171,8 +166,7 @@ func TestAckRidesOutADatabaseOutage(t *testing.T) {
 	require.NoError(t, r.stop(t))
 }
 
-// renewals reports every ExtendLease result, so a test can place an outage
-// between two renewals and see the one that met it.
+// renewals reports every ExtendLease result.
 type renewals struct {
 	batches atomic.Int64
 	store.Store
@@ -188,20 +182,15 @@ func (s *renewals) ExtendLease(ctx context.Context, id, leaseID uuid.UUID, d tim
 	return err
 }
 
-// A renewal that meets a database outage is retried at the next interval, so
-// a handler whose lease outlives the outage keeps running. Before, the SDK
-// read INTERNAL as a rejected heartbeat and cancelled the handler.
+// A renewal that meets a database outage is retried at the next interval, so a
+// handler whose lease outlives the outage keeps running.
 func TestHeartbeatRidesOutADatabaseOutage(t *testing.T) {
 	ctx := ctxT(t)
 	db := newOutageDB(t)
 	st := &renewals{Store: postgres.New(db.pool), results: make(chan error, 64)}
-	// A 6s lease renews every 2s, counted from when the previous renewal
-	// returned, and the SDK stops trusting it 5.5s after the last successful
-	// renewal was sent. An outage starting just after a renewal and lasting
-	// 2.5s fails the next renewal only, and the one after it, about 4s after
-	// the last success, keeps the lease. That assumes the failing renewal
-	// returns at once, as it does when the connection is refused; one that
-	// took two seconds to fail would spend the lease (worker/window_test.go).
+	// A 6s lease renews every 2s and is trusted 5.5s past the last success. A
+	// 2.5s outage right after a renewal fails only the next one, provided it
+	// fails at once (connection refused); see worker/window_test.go.
 	addr := startBrokerWithConfig(t, st, broker.Config{LeaseDuration: 6 * time.Second, PollInterval: 5 * time.Millisecond})
 	res, err := producerAt(t, addr).Enqueue(ctx, client.Job{Queue: "outage", Payload: json.RawMessage(`{}`)})
 	require.NoError(t, err)
@@ -216,8 +205,7 @@ func TestHeartbeatRidesOutADatabaseOutage(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the handler never started")
 	}
-	// Discard the acquisition's result, then start the outage right after
-	// the first periodic renewal succeeds.
+	// Start the outage right after the first periodic renewal.
 	for len(st.results) > 0 {
 		<-st.results
 	}
@@ -231,8 +219,7 @@ func TestHeartbeatRidesOutADatabaseOutage(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	db.restore(t)
 
-	// The outage must have met a renewal, as UNAVAILABLE at the store, and a
-	// later renewal must have succeeded.
+	// A renewal must meet the outage as ErrUnavailable and a later one succeed.
 	var metOutage bool
 	deadline := time.After(10 * time.Second)
 	for renewed := false; !renewed; {

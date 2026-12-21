@@ -15,9 +15,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// TestStateRoundTrips is exhaustive on purpose. A state added to store.State
-// without a proto value would otherwise convert to UNSPECIFIED and a job would
-// silently appear stateless on the wire.
+// TestStateRoundTrips is exhaustive so a new store.State without a proto
+// value fails here rather than going out stateless.
 func TestStateRoundTrips(t *testing.T) {
 	all := []store.State{
 		store.StateScheduled, store.StateAvailable, store.StateLeased,
@@ -37,7 +36,6 @@ func TestStateRoundTrips(t *testing.T) {
 		require.Equal(t, s, back)
 	}
 
-	// The enum has exactly one value that is not a state: UNSPECIFIED.
 	require.Len(t, hopperv1.JobState_name, len(all)+1)
 
 	_, err := stateToProto(store.State("wat"))
@@ -136,8 +134,6 @@ func TestSpecToParams(t *testing.T) {
 	require.Equal(t, "k", *got.IdempotencyKey)
 }
 
-// TestSpecToParamsRejections pins what is a client error rather than a 500
-// from Postgres three layers down.
 func TestSpecToParamsRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name string

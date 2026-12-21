@@ -6,9 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// PoolStat is the part of *pgxpool.Stat the pool collector reads. It is an
-// interface so that this package does not import the driver and a test can
-// supply the numbers.
+// PoolStat is the part of *pgxpool.Stat the pool collector reads, as an
+// interface so this package needn't import the driver.
 type PoolStat interface {
 	MaxConns() int32
 	AcquiredConns() int32
@@ -19,17 +18,14 @@ type PoolStat interface {
 	EmptyAcquireWaitTime() time.Duration
 }
 
-// poolCollector reads the pool's statistics at scrape time. The pool already
-// counts everything, so copying its numbers on demand is cheaper and more
-// exact than mirroring them into counters on every acquire.
+// poolCollector reads the pool's own statistics at scrape time.
 type poolCollector struct {
 	stat                                        func() PoolStat
 	maxConns, conns, acquires, empty, emptyWait *prometheus.Desc
 }
 
-// RegisterPool exports the broker's PostgreSQL pool. Waiting acquires are the
-// signal: an acquire that finds no idle connection waits for one, and a
-// broker whose waits grow with load is short of connections, not of CPU.
+// RegisterPool exports the broker's PostgreSQL pool stats. Empty-acquire waits
+// growing with load mean the broker is short of connections, not CPU.
 func RegisterPool(reg prometheus.Registerer, stat func() PoolStat) error {
 	name := func(n string) string { return prometheus.BuildFQName(namespace, "db_pool", n) }
 	return reg.Register(&poolCollector{

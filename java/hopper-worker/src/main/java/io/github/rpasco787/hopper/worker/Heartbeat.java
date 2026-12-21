@@ -16,15 +16,10 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
- * Owns one delivery's lease (worker/heartbeat.go heartbeat): it proves ownership before a
- * handler starts, for a delivery the start rule can't vouch for; renews while the handler runs;
- * and gives up at a deadline it can reach without the network.
+ * Owns one delivery's lease (worker/heartbeat.go): proves ownership before the handler when the
+ * start rule can't, renews every G/3 while it runs, and expires it locally at the deadline.
  *
- * <p>Expiry and renewal are separate timers on the TimeSource, because expiry must not depend on
- * an RPC making progress: a heartbeat stuck on a wedged broker is exactly when the handler most
- * needs to learn that its lease ran out. Each renewal's RPC runs on its own virtual thread, so
- * the scheduler never blocks. Renewals are G/3 apart, counted from the previous one's return;
- * there is deliberately no minimum interval.
+ * <p>Expiry is a separate timer so it fires even when a renewal RPC is stuck on a wedged broker.
  */
 final class Heartbeat {
     /** Bounds one ownership-validation attempt; the acquisition budget bounds the sequence. */
@@ -43,9 +38,8 @@ final class Heartbeat {
 
     private final AtomicBoolean lostOnce = new AtomicBoolean();
     private final ReentrantLock lock = new ReentrantLock();
-    // stopping separates the SDK's own cancellation from the broker's refusal. Without it,
-    // cancelling the in-flight RPC when a handler finishes normally would look exactly like a
-    // rejection and suppress the Ack that follows.
+    // Marks our own cancellation of the in-flight RPC, so it isn't mistaken for a rejection
+    // (which would suppress the Ack).
     private volatile boolean stopping;
     private TimeSource.Timer expiryTimer;
     private TimeSource.Timer renewalTimer;
@@ -59,9 +53,8 @@ final class Heartbeat {
         this.onLost = onLost;
         this.ctx = parent.withCancellation();
         long g = d.grantNanos();
-        // The delivery's timestamps are the only demonstrated grant. Pin every validation and
-        // renewal to it: asking each broker to choose again would let a rolling configuration
-        // change shorten the store lease while this worker scheduled against the older one.
+        // Pin every renewal to the delivery's grant: letting the broker choose would let a
+        // rolling config change shorten the lease under this worker's schedule.
         this.request = HeartbeatRequest.newBuilder()
                 .setId(d.job().id().toString())
                 .setLeaseId(d.leaseId().toString())
@@ -82,11 +75,9 @@ final class Heartbeat {
     }
 
     /**
-     * Proves the lease is still ours before a handler runs, on the delivery's thread. Empty means
-     * the lease is established; otherwise the lease has ended with the returned cause. Every
-     * failure is terminal for this delivery, including running out of budget: leaving the lease
-     * looking live would let a later check mistake "never proven" for "still ours". The budget
-     * is fixed at receipt and bounds the waiting; only a successful response claims ownership.
+     * Proves the lease is still ours before a handler runs. Empty means established; otherwise
+     * the lease has ended with the returned cause. Every failure, budget exhaustion included,
+     * ends the lease so "never proven" can't later pass for "still ours".
      */
     Optional<Lease.Ended> acquire(long budget) {
         Lease.Ended err = attemptAcquire(budget);
@@ -109,7 +100,6 @@ final class Heartbeat {
             if (failure == null) {
                 long deadline = StartRule.deadlineFrom(sent, d.grantNanos());
                 if (time.nanoTime() - deadline >= 0) {
-                    // The round trip consumed the grant: there is no time left to run anything in.
                     return new Lease.Ended(StopReason.LEASE_EXPIRED, "worker: job " + d.job().id()
                             + ": the lease was spent before acquisition returned: " + StopReason.LEASE_EXPIRED.text());
                 }
@@ -124,8 +114,6 @@ final class Heartbeat {
             if (refused != null) {
                 return refused;
             }
-            // Transient. Wait inside what is left of the budget; running out of it is the same
-            // answer as being refused, just slower.
             long wait = Math.min(b.next().toNanos(), budget - time.nanoTime());
             if (!sleep(time, wait, ctx)) {
                 return exhausted(attempt);
@@ -154,11 +142,8 @@ final class Heartbeat {
     }
 
     /**
-     * What a Heartbeat failure means (heartbeat.go classifyHeartbeat): null to retry. ABORTED and
-     * NOT_FOUND are definitive; FAILED_PRECONDITION means the job was cancelled; UNAVAILABLE and
-     * DEADLINE_EXCEEDED describe the network, not the lease. Anything else, INTERNAL above all,
-     * stops the work: a generic store failure may be a permanent rejection or an ambiguous
-     * commit, and retrying blindly is how a worker keeps hold of a job it has already lost.
+     * What a Heartbeat failure means: null to retry (network only). Anything else, INTERNAL
+     * included, ends the lease: blind retries are how a worker keeps a job it has already lost.
      */
     static Lease.Ended classify(Status s) {
         return switch (s.getCode()) {
@@ -173,12 +158,10 @@ final class Heartbeat {
     }
 
     /**
-     * Whether a failure describes the network rather than the job or the store: UNAVAILABLE and
-     * DEADLINE_EXCEEDED, and the one UNKNOWN grpc-netty makes of a write onto a connection that
-     * has just closed (Utils.statusFromThrowable: description "channel closed", a
-     * ClosedChannelException as its cause). Go's gRPC reports that same moment as UNAVAILABLE, so
-     * without this a broker killed under an in-flight Ack or renewal read as a refusal here and
-     * the job ran twice (Phase 3c, chaos pass 2 of 5).
+     * Whether a failure is the network's: UNAVAILABLE, DEADLINE_EXCEEDED, or the UNKNOWN with a
+     * ClosedChannelException cause that grpc-netty reports for a write onto a just-closed
+     * connection (Go reports it as UNAVAILABLE). Without that case a broker killed mid-Ack reads
+     * as a refusal and the job runs twice.
      */
     static boolean isNetwork(Status s) {
         return switch (s.getCode()) {
@@ -216,10 +199,7 @@ final class Heartbeat {
         }
     }
 
-    /**
-     * Re-reads the deadline on every wakeup, so a timer armed for a deadline that has since moved
-     * cannot expire a renewed lease; it re-arms on the newer one.
-     */
+    /** Re-reads the deadline, so a stale timer re-arms rather than expiring a renewed lease. */
     private void onExpiryTimer() {
         if (stopping) {
             return;
@@ -236,7 +216,7 @@ final class Heartbeat {
         armExpiry();
     }
 
-    /** Arms the next renewal one interval from now. Package-private so a test can drive the renewal path alone. */
+    /** Arms the next renewal one interval from now; package-private for tests. */
     void armRenewal() {
         lock.lock();
         try {
@@ -275,14 +255,11 @@ final class Heartbeat {
             return;
         }
 
-        // Each attempt stops at the earlier of its own interval and the lease deadline: there is
-        // no point waiting for an answer that could only arrive after its lease has run out.
         long sent = time.nanoTime();
         StatusRuntimeException failure = call(Math.min(interval, st.deadline() - sent));
         if (failure != null) {
             if (stopping) {
-                // Our own doing, because the handler finished. The lease stays live and eligible
-                // for the Ack that follows.
+                // We cancelled it; the lease stays live for the Ack.
                 return;
             }
             Lease.Ended refused = classify(failure.getStatus());
@@ -309,8 +286,7 @@ final class Heartbeat {
         if (!lease.extend(StartRule.deadlineFrom(sent, d.grantNanos()), time.nanoTime())) {
             Optional<Lease.Ended> ended = lease.state().ended();
             if (ended.isEmpty()) {
-                // A response too late to use. The older deadline still stands, so try again
-                // rather than giving up on a live lease.
+                // Response too late to use, but the older deadline still stands: retry.
                 armRenewal();
                 return;
             }
@@ -327,11 +303,7 @@ final class Heartbeat {
                 "deadline", DateTimeFormatter.ISO_INSTANT.format(wall));
     }
 
-    /**
-     * Ends renewal and expiry monitoring and joins the renewal in flight. Idempotent. Cancelling
-     * the RPC in flight makes it prompt; the stopping flag keeps that cancellation from being
-     * mistaken for a lost lease.
-     */
+    /** Ends renewal and expiry monitoring, cancels and joins any renewal in flight. Idempotent. */
     void stop() {
         Thread t;
         TimeSource.Timer e;
@@ -369,9 +341,8 @@ final class Heartbeat {
     }
 
     /**
-     * Waits nanos on the TimeSource, ending early if ctx is cancelled. Returns whether the full
-     * wait elapsed: false for a non-positive wait, a cancellation, or an interrupt (which is
-     * restored).
+     * Waits nanos unless ctx is cancelled. Returns whether the full wait elapsed: false for a
+     * non-positive wait, a cancellation, or an interrupt (which is restored).
      */
     static boolean sleep(TimeSource time, long nanos, Context ctx) {
         if (nanos <= 0 || ctx.isCancelled()) {

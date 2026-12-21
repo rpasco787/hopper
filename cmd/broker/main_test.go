@@ -47,8 +47,7 @@ func TestConfigDefaults(t *testing.T) {
 	require.Equal(t, 5*time.Minute, c.maxConnectionAge)
 }
 
-// TestConfigReadsEveryEnvironmentVariable: each documented variable reaches its
-// field, so a rename in one place cannot silently disconnect the other.
+// TestConfigReadsEveryEnvironmentVariable: each documented variable reaches its field.
 func TestConfigReadsEveryEnvironmentVariable(t *testing.T) {
 	for k, v := range map[string]string{
 		"HOPPER_CONFIRM_BATCH":        "8",
@@ -87,8 +86,7 @@ func TestConfigReadsEveryEnvironmentVariable(t *testing.T) {
 	}, c)
 }
 
-// TestConfigLifetimesAcceptZeroButNotNegative: zero turns an age off, which
-// is a real choice; a negative age is a typo.
+// TestConfigLifetimesAcceptZeroButNotNegative: zero turns an age off.
 func TestConfigLifetimesAcceptZeroButNotNegative(t *testing.T) {
 	t.Setenv("HOPPER_DSN", "postgres://unused")
 	for _, name := range []string{"lease-stream-max-age", "max-connection-age"} {
@@ -129,8 +127,7 @@ func TestConfigDebugListen(t *testing.T) {
 	require.EqualError(t, err, "invalid debug-listen address")
 }
 
-// The pool has one knob. A DSN that sets it too is refused, without echoing
-// the DSN, which carries the password.
+// A DSN that sets the pool size is refused without echoing the DSN.
 func TestConfigRefusesAPoolSizeInTheDSN(t *testing.T) {
 	t.Setenv("HOPPER_DSN", "postgres://u:hunter2@h/db?pool_max_conns=5")
 	_, err := parseConfig(nil)
@@ -143,10 +140,8 @@ func TestConfigRefusesAPoolSizeInTheDSN(t *testing.T) {
 	require.EqualError(t, err, "db-max-conns exceeds 2147483647")
 }
 
-// A pool no larger than the connections held for a whole term leaves none for
-// queries, and every lease, heartbeat and ack would wait forever. The
-// wakeup listener holds one in every broker, and the scheduler role one more
-// in whichever broker leads.
+// The pool must leave a connection for queries beyond the wakeup listener's
+// and the scheduler's.
 func TestConfigLeavesAConnectionForQueries(t *testing.T) {
 	t.Setenv("HOPPER_DSN", "postgres://unused")
 	for _, tc := range []struct {
@@ -253,8 +248,7 @@ func TestConfigRejectsNonPositiveKnobs(t *testing.T) {
 	}
 }
 
-// TestConfigRejectsNonPositiveEnvironment: the same rule applies whichever way
-// the value arrives, since a rejected retention must never reach the janitor.
+// TestConfigRejectsNonPositiveEnvironment: env values get the same check as flags.
 func TestConfigRejectsNonPositiveEnvironment(t *testing.T) {
 	t.Setenv("HOPPER_DSN", "postgres://unused")
 	t.Setenv("HOPPER_RETENTION", "-24h")
@@ -303,7 +297,6 @@ func TestConfigRejectsPositionalArguments(t *testing.T) {
 	require.ErrorContains(t, err, "unexpected positional arguments")
 }
 
-// writeCronFile writes body to a fresh cron file and returns its path.
 func writeCronFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "schedules.json")
@@ -351,9 +344,7 @@ func TestConfigReadsTheCronFileFromTheEnvironment(t *testing.T) {
 	require.Equal(t, "America/New_York", c.schedules[1].Timezone)
 }
 
-// TestConfigRejectsABadCronFile: the file is loaded by parseConfig itself, so
-// a missing or malformed file fails before any pool or listener exists — the
-// fast, loud failure a bad ConfigMap should produce.
+// TestConfigRejectsABadCronFile: a missing or malformed file fails at config time.
 func TestConfigRejectsABadCronFile(t *testing.T) {
 	t.Setenv("HOPPER_DSN", "postgres://unused")
 	_, err := parseConfig([]string{"-cron-file", filepath.Join(t.TempDir(), "absent.json")})
@@ -394,10 +385,8 @@ func TestPoolConfigBoundsConnectionAttempts(t *testing.T) {
 	require.Equal(t, 2*time.Second, pc.ConnConfig.ConnectTimeout, "the DSN's own bound wins")
 }
 
-// A server that accepts a connection and never answers is what a stale
-// endpoint or a frozen primary looks like. An attempt with no deadline of its
-// own, as the wakeup listener's and the scheduler election's are, must still
-// end.
+// A server that accepts and never answers (a stale endpoint, a frozen primary)
+// must not hang a connection attempt that has no deadline of its own.
 func TestASilentServerEndsAConnectionAttemptWithNoDeadline(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -466,8 +455,7 @@ func TestShardDSNs(t *testing.T) {
 	}
 }
 
-// TestShardDSNsFromTheEnvironment: Compose and the chart set the variable,
-// and an empty HOPPER_DSN beside it (the shard overlays' override) is unset.
+// TestShardDSNsFromTheEnvironment: an empty HOPPER_DSN beside it counts as unset.
 func TestShardDSNsFromTheEnvironment(t *testing.T) {
 	a := "postgres://h:h@a:5432/hopper"
 	b := "postgres://h:h@b:5432/hopper"

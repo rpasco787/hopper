@@ -12,11 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPeaks judges saved worker stdout, the space-separated paths in
-// HOPPER_PEAKS, with ConcurrencyProblems. No process may hold more deliveries
-// open than the concurrency its "worker starting" line names, and each must
-// have held at least HOPPER_PEAKS_WANT open at once. It is how Phase 3d shows a
-// worker running 10,000 handlers at the same time (docs/bench/java.md):
+// TestPeaks runs ConcurrencyProblems on saved worker stdout (HOPPER_PEAKS)
+// and requires each process to reach HOPPER_PEAKS_WANT open deliveries
+// (docs/bench/java.md):
 //
 //	HOPPER_PEAKS="$PWD/a.stdout $PWD/b.stdout" HOPPER_PEAKS_WANT=10000 \
 //	  go test -tags peaks -count=1 -run TestPeaks -v ./test/accounting

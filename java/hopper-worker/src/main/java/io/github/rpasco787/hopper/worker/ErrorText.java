@@ -3,12 +3,11 @@ package io.github.rpasco787.hopper.worker;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Makes a handler's error safe to store and to log (worker/errors.go, sanitizeError). A NUL
- * can't be stored in a text column, invalid text is rejected by the server encoding, and an
- * unbounded length is a resource problem: all three would fail the Nack rather than the job.
+ * Makes a handler's error safe to store (worker/errors.go): NULs, invalid UTF-8 or unbounded
+ * length would fail the Nack rather than the job.
  */
 final class ErrorText {
-    /** last_error exists to be read by a human. Measured in UTF-8 bytes. */
+    /** In UTF-8 bytes. */
     static final int MAX_ERROR_BYTES = 4096;
     /** Counted inside MAX_ERROR_BYTES, not added on top of it. */
     static final String TRUNCATION_SUFFIX = "… (truncated)";

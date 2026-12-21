@@ -12,9 +12,7 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// drainPoll is how often await asks whether the queue has drained. Each check
-// is one ListJobs call with limit 1, which walks the primary key until it
-// meets an unfinished job.
+// drainPoll is how often await asks whether the queue has drained.
 var drainPoll = 500 * time.Millisecond
 
 // unfinished are the states a job can still leave on its own.
@@ -24,8 +22,7 @@ var unfinished = []hopperv1.JobState{
 	hopperv1.JobState_JOB_STATE_LEASED,
 }
 
-// await waits until the queue holds no unfinished job, then reads back every
-// job this run enqueued and fills the report's per-job numbers.
+// await waits for the queue to drain, then reads back this run's jobs into rep.
 func await(ctx context.Context, cfg config, c api, ids map[string]struct{}, rep *Report) error {
 	rep.Waited = true
 	ctx, cancel := context.WithTimeout(ctx, cfg.drainTimeout)
@@ -91,8 +88,7 @@ func await(ctx context.Context, cfg config, c api, ids map[string]struct{}, rep 
 			break
 		}
 	}
-	// A job the brokers confirmed but the queue no longer holds is not
-	// finished either; retention or a purge would have to have removed it.
+	// A confirmed job the queue no longer holds counts as unfinished.
 	rep.Unfinished += int64(len(ids) - len(seen))
 	rep.Pickup = summarize(pickup)
 	rep.EndToEnd = summarize(e2e)
@@ -102,8 +98,7 @@ func await(ctx context.Context, cfg config, c api, ids map[string]struct{}, rep 
 	return nil
 }
 
-// listPage is one ListJobs call under its own deadline. A broker that is
-// briefly unavailable is asked again; anything else ends the wait.
+// listPage is one ListJobs call under its own deadline, retried on Unavailable.
 func listPage(ctx context.Context, cfg config, c api, req *hopperv1.ListJobsRequest) (*hopperv1.ListJobsResponse, error) {
 	for {
 		callCtx, cancel := context.WithTimeout(ctx, cfg.rpcTimeout)

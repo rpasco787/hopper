@@ -30,7 +30,6 @@ func idleStore() *fakeStore {
 
 func sendNothing(context.Context, *hopperv1.LeaseJobsResponse) error { return nil }
 
-// runLease starts LeaseJobs on a fake stream and returns its result channel.
 func runLease(svc *Service, stream *fakeLeaseStream) <-chan error {
 	done := make(chan error, 1)
 	go func() { done <- svc.LeaseJobs(stream) }()
@@ -48,8 +47,7 @@ func awaitEnd(t *testing.T, done <-chan error) error {
 	}
 }
 
-// TestLeaseStreamsGaugeCountsOpenStreams: the gauge rises once a subscription
-// is accepted and falls when the stream ends.
+// The gauge rises on an accepted subscription and falls when the stream ends.
 func TestLeaseStreamsGaugeCountsOpenStreams(t *testing.T) {
 	t.Parallel()
 	g := &countingGauge{}
@@ -64,8 +62,7 @@ func TestLeaseStreamsGaugeCountsOpenStreams(t *testing.T) {
 	require.Zero(t, g.value.Load())
 }
 
-// TestRejectedSubscriptionIsNotCounted: a stream refused at subscription
-// never served anything and must not appear in the gauge, even briefly.
+// A rejected subscription never touches the gauge, even briefly.
 func TestRejectedSubscriptionIsNotCounted(t *testing.T) {
 	t.Parallel()
 	g := &countingGauge{}
@@ -88,9 +85,7 @@ func TestJitterStaysWithinTenPercent(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamAgesOut: an idle stream (parked after an empty lease) and a
-// stream with no credit (waiting for some) both end with UNAVAILABLE once
-// they reach their maximum age, so the worker reconnects.
+// Idle and credit-starved streams both end with UNAVAILABLE at max age.
 func TestLeaseStreamAgesOut(t *testing.T) {
 	t.Parallel()
 	for _, credit := range []uint32{0, 1} {
@@ -103,7 +98,7 @@ func TestLeaseStreamAgesOut(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamWithoutMaxAgeStaysOpen: zero means never.
+// A zero max age never ends a stream.
 func TestLeaseStreamWithoutMaxAgeStaysOpen(t *testing.T) {
 	t.Parallel()
 	svc := NewService(idleStore(), Config{PollInterval: time.Hour})
@@ -115,9 +110,8 @@ func TestLeaseStreamWithoutMaxAgeStaysOpen(t *testing.T) {
 	require.NoError(t, awaitEnd(t, done))
 }
 
-// TestLeaseStreamAgesOutOnlyBetweenBatches: the age timer fires while a batch
-// is half sent. The stream must send the rest of the batch first; a leased row
-// it never sent would sit leased until the reaper took it back.
+// A stream that ages out mid-batch sends the rest of the batch first, so no
+// leased row is left for the reaper.
 func TestLeaseStreamAgesOutOnlyBetweenBatches(t *testing.T) {
 	t.Parallel()
 	const maxAge = 20 * time.Millisecond
@@ -166,8 +160,7 @@ func (c *connCounter) HandleConn(_ context.Context, s stats.ConnStats) {
 	}
 }
 
-// TestMaxConnectionAgeRecyclesConnections: after its age a connection is sent
-// GOAWAY, and the client's next call opens a new one.
+// An aged connection gets GOAWAY and the client opens a new one.
 func TestMaxConnectionAgeRecyclesConnections(t *testing.T) {
 	t.Parallel()
 	conns := &connCounter{}
@@ -184,12 +177,8 @@ func TestMaxConnectionAgeRecyclesConnections(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "the connection was never recycled")
 }
 
-// TestConnectionAgeNeverCutsAHeldBatch: GOAWAY arrives while the stream's
-// lease call is stuck, here for a second. That is ten times the stream's own
-// age and twenty times the connection's. With unlimited grace the connection
-// stays up for the stream, which sends every leased row and then ends itself
-// for age. A grace shorter than the hold would cut the transport with three
-// rows leased and unsent, and they would wait for the reaper.
+// With unlimited grace, GOAWAY mid-lease keeps the connection up until the
+// stream sends every leased row and ends itself.
 func TestConnectionAgeNeverCutsAHeldBatch(t *testing.T) {
 	t.Parallel()
 	var leases atomic.Int32
@@ -219,8 +208,7 @@ func TestConnectionAgeNeverCutsAHeldBatch(t *testing.T) {
 	require.Contains(t, status.Convert(err).Message(), "maximum age")
 }
 
-// TestClientDeadlineCancelsTheStoreCall: a caller's 100ms deadline reaches the
-// store as context cancellation, so a slow query is abandoned with its caller.
+// A caller's deadline cancels the store call.
 func TestClientDeadlineCancelsTheStoreCall(t *testing.T) {
 	t.Parallel()
 	cancelled := make(chan struct{})

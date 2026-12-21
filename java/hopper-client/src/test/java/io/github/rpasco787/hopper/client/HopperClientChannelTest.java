@@ -24,13 +24,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Who owns the channel, what credentials it uses, and what an interrupt does,
- * over real Netty on loopback (the channel defaults are what is under test).
- *
- * <p>Not ported: TestIdleConnectionSurvivesKeepalive, TestSilentBrokerIsNoticedInAboutFifteenSeconds
- * and TestConnectionAgeFindsANewBroker. They test grpc's keepalive and the broker's connection age,
- * need 15 s or more of wall time each, and the settings that drive them are pinned by
- * ChannelDefaultsTest.
+ * Channel ownership, credentials and interrupts over real Netty on loopback.
+ * The Go keepalive and connection-age tests are not ported: each takes 15 s or
+ * more, and ChannelDefaultsTest pins their settings.
  */
 class HopperClientChannelTest {
     private static final Duration BARRIER = Duration.ofSeconds(10);
@@ -72,7 +68,6 @@ class HopperClientChannelTest {
         assertNotNull(HopperClient.wrap(channel).getJob(UUID.randomUUID()), "and it still carries calls");
     }
 
-    /** Port of client_test.go:155 TestDialDefaultsToPlaintextAlongsideOtherOptions. */
     @Test
     void plaintextIsTheDefault() {
         try (HopperClient client = HopperClient.builder(fake.target()).callTimeout(Duration.ofSeconds(5)).build()) {
@@ -81,7 +76,7 @@ class HopperClientChannelTest {
         }
     }
 
-    /** Port of TestDialLetsExplicitCredentialsOverrideTheDefault: the TLS handshake fails against plaintext. */
+    /** The TLS handshake fails against the plaintext fake. */
     @Test
     void explicitCredentialsReplaceThePlaintextDefault() {
         try (HopperClient client = HopperClient.builder(fake.target())

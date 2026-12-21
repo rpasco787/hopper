@@ -11,12 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
-/**
- * Ports of client_test.go's TestSpecLeavesUnsetFieldsAbsent and
- * TestSpecSendsRawJSONUntouched, plus the local checks. TestSpecMarshalsAStructPayload
- * and TestSpecReturnsMarshalErrors are not ported: the Java client takes raw JSON
- * only (Decision D33), so there is nothing to marshal.
- */
 class NewJobTest {
     @Test
     void specLeavesUnsetFieldsAbsent() {

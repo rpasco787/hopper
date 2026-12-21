@@ -13,9 +13,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// producer dials the real broker with the public client package. It also
-// returns the generated client for the same broker, because a producer's Result
-// carries only an ID and a state and the tests need to see the stored row.
+// producer dials a real broker with the public client, plus a raw gRPC client
+// for inspecting the stored row.
 func producer(t *testing.T) (*client.Client, hopperv1.HopperServiceClient) {
 	t.Helper()
 
@@ -87,8 +86,7 @@ func TestProducerCancelIsIdempotent(t *testing.T) {
 	require.Equal(t, "JOB_STATE_CANCELLED", again.State)
 }
 
-// TestProducerCancelCompletedMatchesErrTerminal: the one terminal state the
-// producer is told about, because it is not the state it asked for.
+// TestProducerCancelCompletedMatchesErrTerminal: cancelling a completed job is ErrTerminal.
 func TestProducerCancelCompletedMatchesErrTerminal(t *testing.T) {
 	ctx := ctxT(t)
 	c, raw := producer(t)
@@ -116,8 +114,7 @@ func TestProducerEnqueueBatchRetryIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, first, 2)
 
-	// The caller cannot tell whether a lost response meant the writes happened,
-	// so it retries the whole batch; stable keys make that safe.
+	// A retry after a lost response resends the whole batch; stable keys make it safe.
 	second, err := c.EnqueueBatch(ctx, jobs)
 	require.NoError(t, err)
 	require.Len(t, second, 2)

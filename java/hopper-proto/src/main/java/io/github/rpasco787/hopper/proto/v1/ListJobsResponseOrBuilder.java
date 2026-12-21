@@ -36,7 +36,7 @@ public interface ListJobsResponseOrBuilder extends
 
   /**
    * <pre>
-   * Empty ends traversal. A nonempty token may lead to one final empty page.
+   * Empty means done; a nonempty token may still yield an empty page.
    * </pre>
    *
    * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -45,7 +45,7 @@ public interface ListJobsResponseOrBuilder extends
   java.lang.String getNextPageToken();
   /**
    * <pre>
-   * Empty ends traversal. A nonempty token may lead to one final empty page.
+   * Empty means done; a nonempty token may still yield an empty page.
    * </pre>
    *
    * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>

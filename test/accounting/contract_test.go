@@ -1,8 +1,7 @@
 package accounting
 
-// The log contract (docs/design/conformance.md, "How a run is judged"), tested
-// on synthetic logs. This file is package accounting, not accounting_test:
-// TestProcessesAgreeWithReconcile reads the unexported process split.
+// Package accounting (not _test): TestProcessesAgreeWithReconcile reads the
+// unexported process split.
 
 import (
 	"bytes"
@@ -45,8 +44,8 @@ func nack(job, lease string, ms int) string      { return sp(msgJobConfirmed, jo
 func unstarted(job, lease string, ms int) string { return sp(msgUnstartedNack, job, lease, "", ms) }
 func stopped(ms int) string                      { return sp(msgWorkerStopped, "", "", "", ms) }
 
-// jsonl renders specs as one container's stdout. A spec that starts with "{"
-// is already a JSON line and is written as it is.
+// jsonl renders specs as one container's stdout; a spec starting with "{" is
+// written as is.
 func jsonl(t *testing.T, specs ...string) []byte {
 	t.Helper()
 	var b strings.Builder
@@ -86,7 +85,6 @@ func jsonl(t *testing.T, specs ...string) []byte {
 	return []byte(b.String())
 }
 
-// lines parses specs as one pod's JSON log, through Parse.
 func lines(t *testing.T, pod string, specs ...string) Log {
 	t.Helper()
 	l, err := Parse(pod, bytes.NewReader(jsonl(t, specs...)))
@@ -127,9 +125,8 @@ func TestAContractCleanRunHasNoProblems(t *testing.T) {
 	require.Empty(t, Reconcile(rows, []Log{l}).AttemptProblems())
 }
 
-// 3b's negative control (docs/bench/java-smoke/20261123/negative-controls.txt):
-// a log without a completed job's ack line passed Reconcile. The contract
-// closes that gap.
+// A log missing a completed job's ack line passes Reconcile; the contract
+// catches it.
 func TestACompletedJobWithoutItsAckLineIsAProblem(t *testing.T) {
 	l := lines(t, "a", starting("4", 0), start(jobA, l1, 10), finish(jobA, l1, 110))
 	rows := []Row{row(jobA, "completed", 1, l1)}

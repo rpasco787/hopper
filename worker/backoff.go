@@ -5,30 +5,23 @@ import (
 	"time"
 )
 
-// Reconnect and confirmation retry pacing. These are the SDK's own; job retry
-// scheduling belongs to the store (docs/semantics.md §6) and nothing here
-// influences it.
+// Reconnect and confirmation retry pacing. Job retry scheduling belongs to the
+// store (docs/semantics.md §6).
 const (
 	backoffBase = 100 * time.Millisecond
-	// backoffCap is the cap on the *nominal* delay, before jitter. Jitter can
-	// take a capped delay up to 1.25×, so the longest wait this produces is
-	// 6.25s, not 5s. Saying "5s cap" would be wrong by a second and a quarter.
+	// backoffCap caps the delay before jitter; the longest wait is 6.25s.
 	backoffCap = 5 * time.Second
 
 	jitterFloor = 0.75
 	jitterRange = 0.5 // so the multiplier lands in [0.75, 1.25).
 )
 
-// backoff produces exponentially growing, jittered delays. It is not safe for
-// concurrent use; each retry loop owns one.
-//
-// The jitter is not decoration. A broker restart disconnects every worker at
-// once, and undithered exponential backoff would have them all reconnect in
-// the same few milliseconds, then again, and again.
+// backoff produces exponentially growing, jittered delays. Not safe for
+// concurrent use. Jitter keeps workers from reconnecting in lockstep after a
+// broker restart.
 type backoff struct {
 	attempt int
-	// jitter returns a value in [0, 1). It is a field so tests can pin the
-	// multiplier to its exact extremes rather than sampling and hoping.
+	// jitter returns a value in [0, 1); a field so tests can pin it.
 	jitter func() float64
 }
 
@@ -38,9 +31,7 @@ func newBackoff() *backoff {
 
 // next returns the next delay and advances the sequence.
 func (b *backoff) next() time.Duration {
-	// The shift is bounded before it happens: 1<<63 on a Duration is negative,
-	// and a negative delay fires a timer immediately, which is the opposite of
-	// backing off.
+	// Bound the shift: an overflowed Duration is negative and fires at once.
 	d := backoffCap
 	if b.attempt < 62 {
 		if shifted := backoffBase << b.attempt; shifted > 0 && shifted < backoffCap {
@@ -51,7 +42,6 @@ func (b *backoff) next() time.Duration {
 	return time.Duration(float64(d) * (jitterFloor + jitterRange*b.jitter()))
 }
 
-// reset restarts the sequence. Callers reset only after an attempt did
-// meaningful work, never after every attempt that merely failed differently:
-// resetting on a clean immediate EOF turns backoff into a tight loop.
+// reset restarts the sequence. Call it only after an attempt did real work:
+// resetting on an immediate clean EOF makes a tight loop.
 func (b *backoff) reset() { b.attempt = 0 }

@@ -58,8 +58,7 @@ func jobCount(t *testing.T, ctx context.Context) int {
 	return n
 }
 
-// TestEnqueueLeaseAck is the session's "done when", as a test: a job goes in
-// over gRPC, comes out of the lease stream, is acked, and the store agrees.
+// TestEnqueueLeaseAck: a job enqueued over gRPC is leased, acked, and completed in the store.
 func TestEnqueueLeaseAck(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -116,8 +115,7 @@ func TestIdempotentEnqueueOverGRPC(t *testing.T) {
 	require.Equal(t, first.GetJob().GetId(), second.GetJob().GetId())
 }
 
-// TestStaleAckOverGRPC is the §5 miss table reaching a real client: the wire
-// code for "you no longer hold this job" is Aborted.
+// TestStaleAckOverGRPC: "you no longer hold this job" reaches the client as Aborted.
 func TestStaleAckOverGRPC(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -125,8 +123,7 @@ func TestStaleAckOverGRPC(t *testing.T) {
 	enqueue(t, ctx, client, "q")
 	job := leaseOne(t, ctx, client, "q", "w", 0)
 
-	// A lease id that never existed is exactly what a worker whose lease was
-	// reaped and re-granted would present.
+	// Stands in for a lease that was reaped and re-granted.
 	_, err := client.Ack(ctx, &hopperv1.AckRequest{
 		Id:      job.GetId(),
 		LeaseId: "00000000-0000-0000-0000-000000000001",
@@ -134,10 +131,8 @@ func TestStaleAckOverGRPC(t *testing.T) {
 	require.Equal(t, codes.Aborted, status.Code(err))
 }
 
-// TestDelayedJobArrivesAfterThePromoter proves the RPC stream notices a
-// store promotion; TestBrokerLifecycle separately proves process wiring.
-// The broker under test here does not run sweeps — newClient does not start
-// them — so the promotion comes from a direct store call.
+// TestDelayedJobArrivesAfterThePromoter proves the lease stream notices a store
+// promotion. newClient starts no sweeps, so the test promotes directly.
 func TestDelayedJobArrivesAfterThePromoter(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -230,9 +225,8 @@ func TestRepeatedAckSucceeds(t *testing.T) {
 	require.NoError(t, err, "the second Ack of the same lease is a no-op success")
 }
 
-// TestCancelledLeasedJobTellsTheWorkerToStop: a worker holding a job that is
-// cancelled learns it from FailedPrecondition on its next call, which is
-// distinct from Aborted ("someone else has it").
+// TestCancelledLeasedJobTellsTheWorkerToStop: a worker holding a cancelled job
+// gets FailedPrecondition (not Aborted) on its next call.
 func TestCancelledLeasedJobTellsTheWorkerToStop(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -257,9 +251,8 @@ func TestCancelledLeasedJobTellsTheWorkerToStop(t *testing.T) {
 	require.True(t, again.GetAlreadyCancelled())
 }
 
-// TestCancelOnCompletedJobFails: the presentation decision covers only the
-// already-cancelled state. A completed job is not in the state the caller asked
-// for, and the real store's error survives the trip.
+// TestCancelOnCompletedJobFails: only an already-cancelled job counts as
+// success; cancelling a completed job returns the store's error.
 func TestCancelOnCompletedJobFails(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -274,10 +267,8 @@ func TestCancelOnCompletedJobFails(t *testing.T) {
 	require.Contains(t, err.Error(), "completed")
 }
 
-// TestStaleTokenAfterReapAndRelease: the two ways a lease is lost for real. The
-// store's Ack ignores lease_expires, so an expired lease is only lost once the
-// reaper has actually taken the job back; and after it is re-granted, the old
-// token still must not act on the new delivery.
+// TestStaleTokenAfterReapAndRelease: an old token is rejected once the reaper
+// takes the job back (Ack ignores lease_expires) and after it is re-granted.
 func TestStaleTokenAfterReapAndRelease(t *testing.T) {
 	ctx := ctxT(t)
 	// A millisecond of backoff so the reaped job is promotable almost at once.
@@ -313,11 +304,9 @@ func TestStaleTokenAfterReapAndRelease(t *testing.T) {
 	require.NoError(t, err, "the current holder still can")
 }
 
-// TestBatchDatabaseRejectionKeepsPrefix pins the deliberately narrow
-// prevalidation promise. The broker checks JSON syntax, and \u0000 is valid
-// JSON syntax; PostgreSQL's jsonb refuses it. The first item has committed by
-// then, the client learns only a sanitized Internal, and stable keys are what
-// make the retry safe.
+// TestBatchDatabaseRejectionKeepsPrefix: \u0000 passes the broker's JSON check
+// but jsonb rejects it. The first item stays committed, the client gets a
+// sanitized Internal, and stable keys make the retry safe.
 func TestBatchDatabaseRejectionKeepsPrefix(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)
@@ -341,8 +330,7 @@ func TestBatchDatabaseRejectionKeepsPrefix(t *testing.T) {
 	require.Equal(t, 1, jobCount(t, ctx))
 }
 
-// flakyStore fails one chosen Enqueue call, once, the way a dropped connection
-// would, and otherwise delegates to the real store.
+// flakyStore fails one chosen Enqueue call as a dropped connection would.
 type flakyStore struct {
 	store.Store
 	mu     sync.Mutex
@@ -361,9 +349,8 @@ func (f *flakyStore) Enqueue(ctx context.Context, p store.EnqueueParams) (store.
 	return f.Store.Enqueue(ctx, p)
 }
 
-// TestBatchRetryAfterTransientErrorDoesNotDuplicate: the retry story the proto
-// comment promises. A batch that fails part way is retried whole with the same
-// keys; the committed prefix deduplicates and nothing is inserted twice.
+// TestBatchRetryAfterTransientErrorDoesNotDuplicate: a batch that failed part
+// way, retried whole with the same keys, inserts nothing twice.
 func TestBatchRetryAfterTransientErrorDoesNotDuplicate(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClientFor(t, &flakyStore{Store: postgres.New(pool), failOn: 2})
@@ -387,9 +374,7 @@ func TestBatchRetryAfterTransientErrorDoesNotDuplicate(t *testing.T) {
 	require.Equal(t, 3, jobCount(t, ctx), "one row per key")
 }
 
-// TestListJobsOverGRPC walks a queue page by page against the real store: the
-// token round trips through the wire, the state filter reaches SQL, and other
-// queues stay out.
+// TestListJobsOverGRPC: paging, the state filter and the queue filter work end to end.
 func TestListJobsOverGRPC(t *testing.T) {
 	ctx := ctxT(t)
 	client := newClient(t)

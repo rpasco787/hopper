@@ -12,9 +12,8 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports of worker/worker_test.go. Not ported: TestJobUnmarshal (Java's Job has no unmarshal;
- * JobTest covers the payload); TestBackoffGrowsJittersAndCaps and TestSanitizeError were ported
- * in Task 10 (BackoffTest, ErrorTextTest).
+ * Ports of worker/worker_test.go. TestJobUnmarshal has no Java counterpart; backoff and error
+ * sanitizing live in BackoffTest and ErrorTextTest.
  */
 class WorkerTest {
     private static final JobHandler NOOP = ctx -> {};
@@ -73,7 +72,6 @@ class WorkerTest {
         assertEquals("worker: no handlers registered",
                 assertThrows(IllegalStateException.class, () -> HopperWorker.builder("a:1").build()).getMessage());
 
-        // The maximum itself is allowed; only above it is rejected.
         assertDoesNotThrow(() -> HopperWorker.builder("a:1").concurrency(HopperWorker.MAX_CONCURRENCY).handle("q", NOOP).build());
     }
 

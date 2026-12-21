@@ -4,10 +4,8 @@ import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * The SDK's side of a {@link JobContext} (Decision D21). The thread is interrupted only while
- * the handler runs, under this lock; when the handler returns, {@link #finished()} marks it not
- * running under the same lock and clears the flag, because the thread goes on to confirm, and a
- * stale interrupt would cancel the confirmation's blocking call.
+ * The SDK's side of a {@link JobContext}. The thread is interrupted only while the handler runs;
+ * {@link #finished()} clears any stale interrupt, which would cancel the confirmation's call.
  */
 final class HandlerContext implements JobContext {
     private final Job job;
@@ -20,10 +18,7 @@ final class HandlerContext implements JobContext {
         this.job = job;
     }
 
-    /**
-     * Marks the handler running on thread, which must be the caller. A context already stopped
-     * interrupts it at once, as a Go handler handed a cancelled context sees Done at once.
-     */
+    /** Marks the handler running on thread, the caller; interrupts it at once if already stopped. */
     void bind(Thread thread) {
         lock.lock();
         try {
@@ -37,10 +32,7 @@ final class HandlerContext implements JobContext {
         }
     }
 
-    /**
-     * Sets the reason if none is set (the first one wins), then, if this call set it and the
-     * handler is running, interrupts its thread. Returns whether this call set the reason.
-     */
+    /** First reason wins; interrupts a running handler. Returns whether this call set the reason. */
     boolean stop(StopReason why) {
         lock.lock();
         try {

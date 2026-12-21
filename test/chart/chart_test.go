@@ -1,7 +1,5 @@
-// Package chart checks the Helm chart's rendered output: the invariants that
-// keep a Kubernetes deployment correct but that no test of the binaries can
-// see, such as a grace period too short for the drain it has to contain. It
-// needs Helm 4 on PATH, as test/integration needs Docker.
+// Package chart checks invariants of the Helm chart's rendered output that no
+// test of the binaries can see. It needs Helm 4 on PATH.
 package chart
 
 import (
@@ -41,9 +39,8 @@ const kindAutoscaling = "../../deploy/kind/autoscaling.yaml"
 // namespace hopper. deploy/prometheus/queries_test.yml tests its semantics.
 const depthQuery = `sum(max by (queue, shard) (hopper_queue_depth{namespace="hopper", job="hopper-broker", state="available", queue=~"sleep|fail_n_times|cpu_burn"} and on (job, instance, shard) (time() - hopper_queue_depth_last_sample_timestamp_seconds{namespace="hopper", job="hopper-broker"} < 15)))`
 
-// canonicalHelm is the Helm that renders the committed deploy/k8s/hopper.yaml.
-// Any Helm 4 runs these tests, but another version may render the same chart
-// differently, and the drift test then says so.
+// canonicalHelm renders the committed deploy/k8s/hopper.yaml; another Helm 4
+// may render it differently, and the drift test then says so.
 const canonicalHelm = "v4.3.0"
 
 var helmVersion string // `helm version --short`, e.g. "v4.3.0+g…"
@@ -404,10 +401,8 @@ func TestChartRejectsUnsafeAutoscaling(t *testing.T) {
 		{[]string{"--set", "worker.autoscaling.minReplicas=0"}, "worker.autoscaling.minReplicas (0) must be at least 1"},
 		{[]string{"--set", "worker.autoscaling.maxReplicas=0"}, "worker.autoscaling.maxReplicas (0) must be at least minReplicas (1)"},
 		{[]string{"--set", "worker.autoscaling.fallbackReplicas=21"}, "worker.autoscaling.fallbackReplicas (21) must be between minReplicas (1) and maxReplicas (20)"},
-		// A metrics allowlist that misses a served queue: the scaler could
-		// never see that queue's backlog. The second case is the review's
-		// scenario; worker.autoscaling.queues is no longer a value, so Helm
-		// ignores it and the render still fails.
+		// A metrics allowlist missing a served queue hides its backlog from the
+		// scaler. worker.autoscaling.queues is not a value; Helm ignores it.
 		{[]string{"--set-json", `broker.metricsQueues=["sleep","fail_n_times"]`}, `worker.autoscaling needs "cpu_burn" in broker.metricsQueues`},
 		{[]string{"--set-json", `broker.metricsQueues=["email"]`, "--set-json", `worker.autoscaling.queues=["email"]`}, `worker.autoscaling needs "sleep" in broker.metricsQueues`},
 		{[]string{"--set", "worker.autoscaling.availablePerWorker=0"}, "worker.autoscaling.availablePerWorker (0) must be greater than 0"},
@@ -697,9 +692,8 @@ func TestRenderedManifestsAreCurrent(t *testing.T) {
 	require.Equal(t, string(want), string(got), msg)
 }
 
-// TestWorkersDialEveryBrokerThroughAHeadlessService: a headless Service's DNS
-// name returns every ready broker pod, which is what the SDK's round robin
-// needs. The ClusterIP Service stays for metrics scraping.
+// TestWorkersDialEveryBrokerThroughAHeadlessService: headless DNS returns every
+// ready broker, which the SDK's round robin needs.
 func TestWorkersDialEveryBrokerThroughAHeadlessService(t *testing.T) {
 	objects := render(t)
 	svc := object(t, objects, "Service/hopper-broker-headless")
@@ -791,11 +785,9 @@ func TestTheFailoverProofsValuesRender(t *testing.T) {
 // rehearsal (test/k8s TestSoak).
 const kindShards = "../../deploy/kind/shards.yaml"
 
-// shardsOneRenders are the chart's renders from before postgres.shards
-// existed (commit 64ac8a9: main's chart plus the shard-labelled depth query),
-// kept in testdata/shards-1. One database must render exactly as it did, so a
-// release that never sets shards upgrades to nothing new. Regenerate a file
-// only for a change meant to alter the one-database render:
+// shardsOneRenders are the pre-postgres.shards renders in testdata/shards-1:
+// one database must render exactly as before. Regenerate only for a change
+// meant to alter that render:
 //
 //	helm template hopper deploy/helm/hopper --kube-version 1.35.8 <args> > test/chart/testdata/shards-1/<name>.yaml
 var shardsOneRenders = []struct {
@@ -821,8 +813,7 @@ func TestOneShardRendersWhatTheChartRenderedBefore(t *testing.T) {
 }
 
 // shardHosts returns the hosts of HOPPER_SHARD_DSNS, in order, after checking
-// that the broker gets the list and no HOPPER_DSN (it refuses both), and that
-// every entry is passwordless and completed by PGPASSWORD as HOPPER_DSN is.
+// there is no HOPPER_DSN and every entry is passwordless, completed by PGPASSWORD.
 func shardHosts(t *testing.T, objects map[string]map[string]any) []string {
 	t.Helper()
 	data := dig(object(t, objects, "ConfigMap/hopper-broker"), "data").(map[string]any)
@@ -887,9 +878,8 @@ func TestCloudNativePGShardsAreOneClusterEach(t *testing.T) {
 		"brokers follow each shard's primary through its read-write Service")
 }
 
-// TestBrokersWaitForEveryShard runs the init container's command with a
-// pg_isready that records what it was asked: every shard, in order, whether
-// the release has one database or several.
+// TestBrokersWaitForEveryShard runs the init container's command with a fake
+// pg_isready to prove it waits for every shard, in order.
 func TestBrokersWaitForEveryShard(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

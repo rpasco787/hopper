@@ -8,10 +8,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A delivery runner the test drives, the port of worker/stream_test.go's spy. With block set,
- * each delivery is held until the test releases them all, deliberately uncooperative: it ends
- * when the test says so, not when the SDK asks, which is what makes abandonment observable.
- * close() releases and joins every delivery it ever held.
+ * A delivery runner the test drives (stream_test.go's spy). With block set, deliveries are held
+ * until released, ignoring SDK cancellation so abandonment is observable. close() releases and
+ * joins them all.
  */
 final class Spy implements AutoCloseable {
     private final LinkedBlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();

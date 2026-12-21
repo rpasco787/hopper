@@ -24,9 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * grpc-java logs through java.util.logging, whose default console handler writes plain text to
- * stderr; docker logs merges that into the stream test/accounting reads (plan §6). The bridge
- * turns each record into one JSON line instead.
+ * The bridge turns grpc-java's java.util.logging records into JSON lines instead of plain
+ * stderr text, which docker logs would merge into the stream test/accounting reads (plan §6).
  */
 class JulBridgeTest {
     private static final ObjectMapper JSON = new ObjectMapper();

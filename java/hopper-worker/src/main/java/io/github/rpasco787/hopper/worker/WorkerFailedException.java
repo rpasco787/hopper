@@ -4,10 +4,8 @@ import io.grpc.Status;
 import java.util.Optional;
 
 /**
- * Thrown by {@link HopperWorker#run()} when the worker stopped for a permanent stream failure,
- * or when the shutdown deadline passed with work in flight, or both. Neither hides the other,
- * as errors.Join keeps both in the Go SDK: a permanent failure explains why the worker stopped,
- * and an abandonment says what it left behind.
+ * Thrown by {@link HopperWorker#run()} for a permanent stream failure, a shutdown deadline that
+ * passed with work in flight, or both (both are reported, as errors.Join does in Go).
  */
 public final class WorkerFailedException extends RuntimeException {
     private static final long serialVersionUID = 1L;

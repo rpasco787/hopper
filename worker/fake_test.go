@@ -22,20 +22,12 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// This file is the SDK's test broker. It is a real gRPC server speaking the
-// real generated service, so the SDK under test goes through actual HTTP/2
-// framing, status codes and stream semantics — but every response is scripted
-// by the test rather than by a database.
-//
-// Two rules shape it. Nothing in a server goroutine may call require or
-// FailNow: FailNow is runtime.Goexit, which would kill that goroutine and turn
-// a failed assertion into a hang. And every wait takes a context, so a script
-// that goes wrong fails with a message naming what it was waiting for instead
-// of running out the test binary's ten-minute clock.
+// This file is the SDK's test broker: a real gRPC server on the real generated service,
+// with every response scripted by the test. Server goroutines must not call require/FailNow
+// (Goexit would turn a failed assertion into a hang), and every wait takes a context.
 
-// barrier is the default budget for a harness wait. It is long enough that a
-// loaded machine does not trip it and short enough to beat `go test`'s timeout,
-// so a stuck test reports which barrier it died on.
+// barrier is the default budget for a harness wait: long enough for a loaded machine,
+// short enough to beat go test's timeout.
 const barrier = 10 * time.Second
 
 // waitCtx returns a context bounded by the default barrier.
@@ -52,13 +44,10 @@ type fake struct {
 
 	addr string
 	srv  *grpc.Server
-	// wg counts RPC handlers so cleanup can prove they all returned. A handler
-	// that outlives its test is a leak the next test would pay for.
+	// wg lets cleanup prove every RPC handler returned.
 	wg sync.WaitGroup
 
-	// streams publishes each accepted lease stream to the test goroutine,
-	// which then drives it. It is buffered well past what any test opens so a
-	// server handler never blocks trying to announce itself.
+	// streams hands each accepted lease stream to the test; buffered so handlers never block.
 	streams chan *fakeStream
 
 	mu       sync.Mutex
@@ -69,8 +58,7 @@ type fake struct {
 	nacks    []*hopperv1.NackRequest
 	beats    []*hopperv1.HeartbeatRequest
 
-	// Hooks are read under mu so a test can swap one mid-run — gating
-	// heartbeats after the first, say — without racing the server.
+	// Hooks are read under mu so a test can swap one mid-run.
 	onLease     func(context.Context, *fakeStream) error
 	onSubscribe func(context.Context, *hopperv1.Subscription) error
 	onHeartbeat func(context.Context, *hopperv1.HeartbeatRequest) error
@@ -78,9 +66,7 @@ type fake struct {
 	onNack      func(context.Context, *hopperv1.NackRequest) error
 }
 
-// startFake serves a fake broker on loopback and returns it. Cleanup stops the
-// server, which cancels every handler context, and then proves the handlers
-// actually returned.
+// startFake serves a fake broker on loopback; cleanup stops it and joins the handlers.
 func startFake(t *testing.T) *fake {
 	t.Helper()
 
@@ -92,10 +78,7 @@ func startFake(t *testing.T) *fake {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	f.addr = lis.Addr().String()
-	// Stop cancels every transport, and WaitForHandlers makes it join handlers
-	// that were already dispatched before it returns. Without this option a
-	// handler can reach enter (and WaitGroup.Add) after cleanup has begun Wait,
-	// which is both a race and a false claim that the harness joined its work.
+	// WaitForHandlers makes Stop join dispatched handlers, avoiding a WaitGroup Add/Wait race.
 	f.srv = grpc.NewServer(grpc.WaitForHandlers(true))
 	hopperv1.RegisterHopperServiceServer(f.srv, f)
 
@@ -116,8 +99,7 @@ func startFake(t *testing.T) *fake {
 	return f
 }
 
-// dial connects to the fake with the SDK's own defaults plus any extra options
-// a test needs, such as a stream interceptor.
+// dial connects to the fake with the SDK's defaults plus any extra options.
 func (f *fake) dial(t *testing.T, opts ...grpc.DialOption) hopperv1.HopperServiceClient {
 	t.Helper()
 	base := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
@@ -127,11 +109,8 @@ func (f *fake) dial(t *testing.T, opts ...grpc.DialOption) hopperv1.HopperServic
 	return hopperv1.NewHopperServiceClient(conn)
 }
 
-// enter records an arrival and returns the function that records completion.
-// The two are separate because they answer different questions: whether the
-// SDK sent a call at all, and whether it waited for the answer. A test that
-// blocks a heartbeat needs to see the arrival while the completion is still
-// outstanding.
+// enter records an arrival and returns a func recording completion, so a test can see a
+// call arrive while it is still outstanding.
 func (f *fake) enter(method string) func() {
 	f.wg.Add(1)
 	f.mu.Lock()
@@ -152,8 +131,7 @@ func (f *fake) counts(method string) (started, finished int) {
 	return f.started[method], f.finished[method]
 }
 
-// setHook installs a hook under the lock. Each setter takes the field by
-// pointer so there is one implementation rather than four.
+// setHook installs a hook under the lock.
 func (f *fake) set(apply func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -202,8 +180,7 @@ func (f *fake) Nack(ctx context.Context, req *hopperv1.NackRequest) (*hopperv1.N
 	return &hopperv1.NackResponse{}, nil
 }
 
-// Recorded requests, as copies. A caller that mutated one of these would be
-// editing the evidence.
+// Recorded requests, as copies.
 func (f *fake) ackRequests() []*hopperv1.AckRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -236,10 +213,8 @@ func cloneAll[T proto.Message](in []T) []T {
 	return out
 }
 
-// LeaseJobs accepts the subscription, starts a per-stream credit reader, and
-// hands the stream to the test's script. The default script idles until the
-// client half-closes or the transport is cancelled, which is what an unloaded
-// broker looks like to a worker with nothing to do.
+// LeaseJobs accepts the subscription, starts a credit reader and hands the stream to the
+// script. The default script idles until half-close or cancellation.
 func (f *fake) LeaseJobs(srv hopperv1.HopperService_LeaseJobsServer) error {
 	defer f.enter("LeaseJobs")()
 	ctx := srv.Context()
@@ -297,10 +272,8 @@ func (f *fake) awaitStream(t *testing.T, ctx context.Context) *fakeStream {
 	}
 }
 
-// fakeStream is one accepted lease stream. Credit is per-stream on purpose: a
-// broker-wide credit channel would let a reconnected stream consume the wakeup
-// meant for its predecessor, which is exactly the confusion the reconnect
-// tests exist to detect.
+// fakeStream is one accepted lease stream. Credit is per-stream so a reconnected stream
+// cannot consume its predecessor's wakeup.
 type fakeStream struct {
 	srv hopperv1.HopperService_LeaseJobsServer
 	sub *hopperv1.Subscription
@@ -314,9 +287,7 @@ type fakeStream struct {
 	done chan struct{} // closed when the reader stops
 }
 
-// read consumes credit messages until the client half-closes or the transport
-// ends. It never blocks on delivering a notification, so a test that is not
-// watching credit cannot stall the stream.
+// read consumes credit messages until the stream ends; it never blocks on notifying.
 func (s *fakeStream) read() {
 	defer close(s.done)
 	for {
@@ -345,8 +316,7 @@ func (s *fakeStream) read() {
 	}
 }
 
-// idle waits for half-close or cancellation. EOF is a clean end: it is what a
-// graceful worker shutdown looks like from this side.
+// idle waits for half-close or cancellation; EOF is a clean end.
 func (s *fakeStream) idle(ctx context.Context) error {
 	select {
 	case <-s.done:
@@ -380,8 +350,7 @@ func (s *fakeStream) awaitEOF(ctx context.Context) error {
 	}
 }
 
-// awaitEnd waits for this stream's reader to stop for any reason: a
-// half-close, a failure, or the client cancelling the transport.
+// awaitEnd waits for this stream's reader to stop for any reason.
 func (s *fakeStream) awaitEnd(ctx context.Context) error {
 	select {
 	case <-s.done:
@@ -417,8 +386,7 @@ func (s *fakeStream) creditTotal() uint64 {
 	return s.credit
 }
 
-// creditMessages is every credit update in arrival order, excluding the
-// subscription's initial grant.
+// creditMessages is every credit update in order, excluding the initial grant.
 func (s *fakeStream) creditMessages() []uint32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -436,8 +404,7 @@ func (s *fakeStream) spend(n uint64) error {
 	return nil
 }
 
-// send writes a delivery without consulting credit, which is how a test
-// manufactures the over-delivery a well-behaved broker would never commit.
+// send writes a delivery without consulting credit, to simulate over-delivery.
 func (s *fakeStream) send(job *hopperv1.Job) error {
 	return s.srv.Send(&hopperv1.LeaseJobsResponse{Job: job})
 }
@@ -453,8 +420,7 @@ func (s *fakeStream) deliver(ctx context.Context, job *hopperv1.Job) error {
 	return s.send(job)
 }
 
-// delivery builds a well-formed leased row. Tests mutate the fields they care
-// about, so a malformed-delivery case says exactly what is wrong with it.
+// delivery builds a well-formed leased row; tests mutate the fields they care about.
 type fixture struct {
 	ID, LeaseID uuid.UUID
 	Queue       string
@@ -501,18 +467,15 @@ func (d *fixture) proto() *hopperv1.Job {
 	return j
 }
 
-// run is a Worker running in the background, with a result the test can read
-// as often as it likes. The completion signal is close-only so cleanup can
-// wait on it without consuming the error a test still wants to assert on.
+// run is a Worker running in the background; done is close-only so cleanup
+// doesn't consume the error a test still asserts on.
 type run struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error // written before done is closed; read only after
 }
 
-// runWorker starts w.Run and registers the cleanup that stops it. Cleanup
-// cancels and requires that Run actually returned, because a Run that never
-// returns is the failure most worth catching and the easiest to miss.
+// runWorker starts w.Run and registers cleanup that cancels it and requires Run to return.
 func runWorker(t *testing.T, w *Worker) *run {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -537,8 +500,7 @@ func runWorker(t *testing.T, w *Worker) *run {
 // stop starts a graceful drain by cancelling Run's context.
 func (r *run) stop() { r.cancel() }
 
-// wait returns Run's result, failing the test if it has not returned yet. It
-// is safe to call more than once.
+// wait returns Run's result, failing if it has not returned. Safe to call repeatedly.
 func (r *run) wait(t *testing.T) error {
 	t.Helper()
 	select {

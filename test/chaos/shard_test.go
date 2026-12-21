@@ -22,13 +22,12 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// shardQueue is the queue every job in the shard-down test goes to. Keys are
-// routed with it (store.KeyShard), so it must be the queue the jobs carry.
+// shardQueue must be the queue the jobs carry: keys are routed with it
+// (store.KeyShard).
 const shardQueue = "sleep"
 
-// enqueueKeyed adds n sleep jobs of ms each to the run, keyed <run>-<i> for i
-// from from, in batches, and returns their keys. Unlike enqueue it takes the
-// run's name rather than making one, so a test can route its keys.
+// enqueueKeyed adds n sleep jobs keyed <run>-<i> from i = from and returns the
+// keys. Unlike enqueue it takes the run name, so a test can route its keys.
 func (s *stack) enqueueKeyed(cl *client.Client, run string, from, n, ms int) []string {
 	s.t.Helper()
 	payload := json.RawMessage(fmt.Sprintf(`{"ms":%d}`, ms))
@@ -51,8 +50,7 @@ func (s *stack) enqueueKeyed(cl *client.Client, run string, from, n, ms int) []s
 	return keys
 }
 
-// keysFor returns a generator of fresh keys <prefix>-<j> that all route to
-// shard i of two.
+// keysFor generates fresh keys <prefix>-<j> that route to shard i of two.
 func keysFor(prefix string, i int) func() string {
 	j := 0
 	return func() string {
@@ -66,7 +64,7 @@ func keysFor(prefix string, i int) func() string {
 	}
 }
 
-// completedOn counts the completed jobs on one shard. It never fails the test.
+// completedOn counts completed jobs on one shard. Never fails the test.
 func (s *stack) completedOn(shard int) (int, error) {
 	ctx, cancel := s.within(dbLimit)
 	defer cancel()
@@ -75,7 +73,7 @@ func (s *stack) completedOn(shard int) (int, error) {
 	return n, err
 }
 
-// latencies summarizes calls' durations in milliseconds.
+// latencies are in milliseconds.
 type latencies struct {
 	P50, P99, Max float64
 }
@@ -120,8 +118,7 @@ func (c *callLog) record(took time.Duration, err error) {
 	}
 }
 
-// outageEvidence is outage.json: what the test measured while shard 1 was
-// down, and how long shard 1 took to complete a job once it was back.
+// outageEvidence is written as outage.json.
 type outageEvidence struct {
 	Run                   string  `json:"run"`
 	BacklogShard0         int     `json:"backlog_shard0"`
@@ -136,23 +133,19 @@ type outageEvidence struct {
 	Shard0CompletedAtKill int     `json:"shard0_completed_at_kill"`
 	Shard0CompletedAtEnd  int     `json:"shard0_completed_at_restart"`
 	Shard0CompletedRise   int     `json:"shard0_completed_rise"`
-	// RestartToFirstShard1Completed is from shard 1's postmaster start to the
-	// first job it completed after it, both on shard 1's clock.
+	// RestartToFirstShard1Completed: postmaster start to first completion, on shard 1's clock.
 	RestartToFirstShard1Completed float64 `json:"restart_to_first_shard1_completed_seconds"`
-	// StartCallToDatabase is from the docker start call until the suite's
-	// pool reached every shard again, on the host's clock.
+	// StartCallToDatabase: docker start until every shard is reachable, on the host's clock.
 	StartCallToDatabase float64        `json:"start_call_to_database_seconds"`
 	Repeats             map[string]int `json:"repeats_by_cause"`
 	Summary             string         `json:"summary"`
 }
 
-// TestOneShardDownServesTheRest kills one of two shards' PostgreSQL for 30 s
-// under load (docs/design/sharding.md, "Failure isolation"). While it is down:
-// keyed enqueues for shard 1 fail UNAVAILABLE; keyed enqueues for shard 0
-// succeed, with p99 under 1 s; unkeyed enqueues land on shard 0, at least 90%
-// of them succeeding and the rest failing UNAVAILABLE; and jobs on shard 0
-// keep completing. After shard 1 returns, every acknowledged job completes,
-// accounting finds none lost, and every repeated start is explained.
+// TestOneShardDownServesTheRest kills shard 1 for 30s under load
+// (docs/design/sharding.md, "Failure isolation"). Meanwhile shard-1 keyed
+// enqueues fail UNAVAILABLE, shard-0 keyed ones succeed (p99 < 1s), >= 90% of
+// unkeyed ones succeed on shard 0, and shard 0 keeps completing jobs. After
+// recovery every acknowledged job completes and every repeat is explained.
 func TestOneShardDownServesTheRest(t *testing.T) {
 	const (
 		outageFor = 30 * time.Second
@@ -166,7 +159,6 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	cl := s.client(s.brokerAddr)
 	ev := outageEvidence{Run: run}
 
-	// 1. A backlog on both shards: 2,000 keyed jobs of 20 ms.
 	keys := s.enqueueKeyed(cl, run, 0, 2000, 20)
 	for _, k := range keys {
 		if store.KeyShard(shardQueue, k, 2) == 0 {
@@ -179,7 +171,6 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	require.Positive(t, ev.BacklogShard1, "no backlog on shard 1")
 	s.waitCompleted(run, 200, 2*time.Minute)
 
-	// 2. Kill shard 1's database.
 	pg1 := s.containers("postgres-1")[0]
 	var err error
 	ev.Shard0CompletedAtKill, err = s.completedOn(0)
@@ -187,7 +178,6 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	s.kill(pg1)
 	outage := time.Now()
 
-	// 3. During the outage, three producers sample every 100 ms for 25 s.
 	var (
 		mu         sync.Mutex
 		unkeyedIDs []string
@@ -213,16 +203,13 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	payload := json.RawMessage(`{"ms":20}`)
 	key0, key1 := keysFor(run+"-o0", 0), keysFor(run+"-o1", 1)
 	wg.Add(3)
-	// a) keyed, shard 0: record latency; all must succeed.
 	go sample(&ev.KeyedShard0, func() client.Job {
 		return client.Job{Queue: shardQueue, Payload: payload, MaxAttempts: 20, IdempotencyKey: key0()}
 	}, nil)
-	// b) keyed, shard 1: all must fail UNAVAILABLE within rpcLimit. Their
-	// keys carry the run prefix, so accounting expects none of them.
+	// Shard-1 keys carry the run prefix, so accounting would count any row they made.
 	go sample(&ev.KeyedShard1, func() client.Job {
 		return client.Job{Queue: shardQueue, Payload: payload, MaxAttempts: 20, IdempotencyKey: key1()}
 	}, nil)
-	// c) unkeyed: every success must be on shard 0.
 	go sample(&ev.Unkeyed, func() client.Job {
 		return client.Job{Queue: shardQueue, Payload: payload, MaxAttempts: 20}
 	}, func(r client.Result) { unkeyedIDs = append(unkeyedIDs, r.ID.String()) })
@@ -232,13 +219,11 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 		c.Latency = summarize(c.durations)
 	}
 
-	// d) shard 0's completed count over the outage.
 	time.Sleep(time.Until(outage.Add(outageFor)))
 	ev.Shard0CompletedAtEnd, err = s.completedOn(0)
 	require.NoError(t, err)
 	ev.Shard0CompletedRise = ev.Shard0CompletedAtEnd - ev.Shard0CompletedAtKill
 
-	// 4. Bring shard 1 back and wait.
 	ev.OutageSeconds = time.Since(outage).Seconds()
 	restarted := time.Now()
 	s.start(pg1)
@@ -253,7 +238,7 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	if ev.Unkeyed.Calls > 0 {
 		ev.UnkeyedSuccessRate = float64(ev.Unkeyed.OK) / float64(ev.Unkeyed.Calls)
 	}
-	// The evidence is written before the assertions, so a failed run keeps it.
+	// Written before the assertions, so a failed run keeps it.
 	writeOutage := func() {
 		b, err := json.MarshalIndent(ev, "", "  ")
 		require.NoError(t, err)
@@ -266,7 +251,6 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 		ev.KeyedShard1.Calls-ev.KeyedShard1.OK, ev.KeyedShard1.Calls, ev.KeyedShard1.Codes, ev.KeyedShard1.Latency.Max,
 		ev.Unkeyed.OK, ev.Unkeyed.Calls, 100*ev.UnkeyedSuccessRate, ev.Unkeyed.Codes, ev.Shard0CompletedRise)
 
-	// 3's claims.
 	require.Positive(t, ev.KeyedShard0.Calls)
 	require.Equal(t, ev.KeyedShard0.Calls, ev.KeyedShard0.OK, "keyed enqueues for shard 0 failed during the outage: %v", ev.KeyedShard0.FirstErrors)
 	require.Less(t, ev.KeyedShard0.Latency.P99, float64(p99Limit.Milliseconds()), "keyed enqueues for shard 0: p99 over %s", p99Limit)
@@ -284,9 +268,8 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 	require.Zero(t, ev.UnkeyedOffShard0, "an unkeyed enqueue succeeded on a shard other than 0 while shard 1 was down")
 	require.GreaterOrEqual(t, ev.Shard0CompletedRise, 100, "shard 0 stopped completing jobs while shard 1 was down")
 
-	// 4, continued: every acknowledged job completes. The run's rows are the
-	// backlog and the shard-0 keyed enqueues; the unkeyed ones are checked by
-	// id on shard 0.
+	// The run's rows are the backlog and shard-0 keyed enqueues; unkeyed jobs
+	// are checked by id on shard 0.
 	s.waitCompleted(run, len(keys)+okShard0, 5*time.Minute)
 	s.eventually(func() bool {
 		ctx, cancel := s.within(dbLimit)
@@ -306,14 +289,12 @@ func TestOneShardDownServesTheRest(t *testing.T) {
 		ev.RestartToFirstShard1Completed = *first
 	}
 
-	// 5. Accounting over both shards.
 	rep := s.reconcile(run)
 	ev.Summary = summary(rep)
 	ev.Repeats = map[string]int{}
 	for _, r := range rep.Repeats {
 		ev.Repeats[cmp.Or(r.Cause, "unexplained")]++
 	}
-	// 6. Evidence, now complete.
 	writeOutage()
 	t.Logf("run %s: %s; shard 1 completed its first job %.2fs after its postmaster started", run, ev.Summary, ev.RestartToFirstShard1Completed)
 	require.Equal(t, len(keys)+okShard0, rep.Jobs, "the run's rows are the backlog and the shard-0 keyed enqueues; a shard-1 key must have no row")

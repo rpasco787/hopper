@@ -10,10 +10,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-/**
- * The messages test/accounting and the chaos suite read, written out here a second time, so a
- * rename on either side fails a test (plan §6).
- */
+/** The messages test/accounting and the chaos suite read, duplicated so a rename on either side fails. */
 class LogMessagesTest {
     @Test
     void theContractMessagesAreExactlyTheGoOnes() {

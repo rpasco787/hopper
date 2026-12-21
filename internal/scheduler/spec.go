@@ -19,9 +19,7 @@ type Spec struct {
 
 // ParseSpec parses a standard five-field cron expression, a @descriptor or an
 // @every duration, in the named IANA timezone. An empty timezone is UTC.
-//
-// time.LoadLocation reads the system zoneinfo database, which the distroless
-// runtime image does not have; cmd/broker imports time/tzdata to embed it.
+// The distroless image has no zoneinfo; cmd/broker embeds time/tzdata.
 func ParseSpec(expr, tz string) (Spec, error) {
 	if tz == "" {
 		tz = "UTC"
@@ -38,9 +36,7 @@ func ParseSpec(expr, tz string) (Spec, error) {
 }
 
 // Next returns the first occurrence strictly after t, in the spec's timezone.
-// It errors when there is none within the parser's search horizon, which is
-// how an expression like "0 0 30 2 *" is reported rather than silently
-// yielding the zero time.
+// It errors when there is none (e.g. "0 0 30 2 *").
 func (s Spec) Next(t time.Time) (time.Time, error) {
 	next := s.sched.Next(t.In(s.loc))
 	if next.IsZero() {

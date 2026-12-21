@@ -177,9 +177,8 @@ var (
 	stateCancelled = hopperv1.JobState_JOB_STATE_CANCELLED.String()
 )
 
-// smoke enqueues one job and waits for a worker to complete it. Success needs
-// a reachable broker, a writable database and a worker serving the queue, so
-// it is the end-to-end check behind the chart's `helm test`.
+// smoke enqueues one job and waits for a worker to complete it; it backs the
+// chart's `helm test`.
 func smoke(ctx context.Context, cfg smokeConfig, p producer, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, cfg.timeout)
 	defer cancel()

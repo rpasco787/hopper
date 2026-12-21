@@ -22,7 +22,6 @@ class JobStateTest {
         assertEquals(JobState.values().length, checked, "every client state is reachable from the wire");
     }
 
-    /** proto3's zero value is never stored (hopper.proto), so seeing it is the broker's bug. */
     @Test
     void unspecifiedIsABrokerBug() {
         assertThrows(IllegalStateException.class,

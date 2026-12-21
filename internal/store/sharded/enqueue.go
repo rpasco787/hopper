@@ -21,9 +21,8 @@ func (s *Store) Enqueue(ctx context.Context, p store.EnqueueParams) (store.Job, 
 	return s.enqueueUnkeyed(ctx, p, s.enqueues.start(len(s.shards)))
 }
 
-// enqueueUnkeyed tries the healthy shards from start. It moves on only after
-// a failure that sent nothing (store.ErrNotSent). Any other failure is
-// returned as it is: the insert may have committed, and a second try
+// enqueueUnkeyed tries healthy shards from start, moving on only after
+// store.ErrNotSent: any other failure may have committed, and retrying
 // elsewhere would make a second job (docs/design/sharding.md, invariant 5).
 func (s *Store) enqueueUnkeyed(ctx context.Context, p store.EnqueueParams, start int) (store.Job, bool, error) {
 	var first error
@@ -43,10 +42,9 @@ func (s *Store) enqueueUnkeyed(ctx context.Context, p store.EnqueueParams, start
 	return store.Job{}, false, first
 }
 
-// EnqueueMany groups items by shard (keyed items by key, unkeyed ones round
-// robin) and runs each group concurrently, each group in input order. A group
-// stops at its first failure, and the other groups carry on, so what
-// committed need not be a prefix (docs/semantics.md §8).
+// EnqueueMany groups items by shard and runs the groups concurrently, each in
+// input order. A group stops at its first failure while others carry on, so
+// what committed need not be a prefix (docs/semantics.md §8).
 func (s *Store) EnqueueMany(ctx context.Context, ps []store.EnqueueParams) ([]store.EnqueueResult, error) {
 	n := len(s.shards)
 	out := make([]store.EnqueueResult, len(ps))

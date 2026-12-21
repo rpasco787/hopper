@@ -1,10 +1,5 @@
 // Package broker implements the hopper.v1 gRPC service over a store.Store.
-//
-// Handlers validate requests, convert wire/store types and map errors.
-// The package also owns gRPC registration and stream draining. SQL remains in
-// internal/store/postgres, maintenance in internal/sweep, and process signals
-// and pool ownership in cmd/broker. The payoff is that everything in this
-// package can be tested against a fake store with no database at all.
+// It holds no SQL, so it can be tested against a fake store.
 package broker
 
 import (
@@ -21,8 +16,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// stateNames is the one place the two state vocabularies meet. Both directions
-// are derived from it, so a state can never be convertible one way only.
+// stateNames drives both conversion directions, so they cannot drift apart.
 var stateNames = map[store.State]hopperv1.JobState{
 	store.StateScheduled: hopperv1.JobState_JOB_STATE_SCHEDULED,
 	store.StateAvailable: hopperv1.JobState_JOB_STATE_AVAILABLE,
@@ -35,9 +29,7 @@ var stateNames = map[store.State]hopperv1.JobState{
 func stateToProto(s store.State) (hopperv1.JobState, error) {
 	p, ok := stateNames[s]
 	if !ok {
-		// Unreachable unless a state was added to store without being added
-		// here. Returning an error rather than UNSPECIFIED means the job fails
-		// to serialize loudly instead of arriving stateless.
+		// An error, not UNSPECIFIED, so a job never arrives stateless.
 		return 0, status.Errorf(codes.Internal, "unknown job state %q", s)
 	}
 	return p, nil
@@ -52,9 +44,8 @@ func stateFromProto(p hopperv1.JobState) (store.State, error) {
 	return "", status.Errorf(codes.InvalidArgument, "unknown job state %v", p)
 }
 
-// nullableTime converts a nullable Postgres timestamp. A nil *time.Time has to
-// become a nil *timestamppb.Timestamp, not the epoch: timestamppb.New(zero)
-// is a real instant in the year 1, which would read as "finished long ago".
+// nullableTime maps nil to nil: timestamppb.New(zero) would be a real instant
+// in year 1.
 func nullableTime(t *time.Time) *timestamppb.Timestamp {
 	if t == nil {
 		return nil
@@ -92,14 +83,9 @@ func jobToProto(j store.Job) (*hopperv1.Job, error) {
 	return p, nil
 }
 
-// specToParams validates and converts. Every failure here is already a gRPC
-// status, so handlers can return it unchanged — validation is the one place
-// the broker knows more about what went wrong than toStatus could infer.
-//
-// The validation is deliberately thin: queue presence, JSON well-formedness,
-// and the two range checks that exist because the wire types are wider than
-// the columns. Everything else is the store's business, and duplicating its
-// rules here is how the two drift apart.
+// specToParams validates and converts; every failure is already a gRPC status.
+// Validation is deliberately thin (wire types wider than columns, JSON
+// syntax); the rest is the store's, so the rules don't drift apart.
 func specToParams(spec *hopperv1.JobSpec) (store.EnqueueParams, error) {
 	var zero store.EnqueueParams
 	if spec == nil {
@@ -108,9 +94,8 @@ func specToParams(spec *hopperv1.JobSpec) (store.EnqueueParams, error) {
 	if spec.GetQueue() == "" {
 		return zero, status.Error(codes.InvalidArgument, "queue is required")
 	}
-	// Reject JSON syntax errors before any store call. PostgreSQL jsonb has
-	// additional Unicode/numeric restrictions; those remain database errors.
-	// Batch prevalidation guarantees apply only to these explicit checks.
+	// Syntax only: jsonb's extra Unicode/numeric limits stay database errors,
+	// outside batch prevalidation's guarantee.
 	if len(spec.GetPayload()) > 0 && !json.Valid(spec.GetPayload()) {
 		return zero, status.Error(codes.InvalidArgument, "payload must be valid JSON")
 	}
@@ -130,8 +115,7 @@ func specToParams(spec *hopperv1.JobSpec) (store.EnqueueParams, error) {
 		MaxAttempts:    spec.GetMaxAttempts(),
 		IdempotencyKey: spec.IdempotencyKey,
 	}
-	// An absent run_at stays the zero time.Time, which is how Enqueue knows to
-	// coalesce it to the database's now() rather than trusting our clock.
+	// An absent run_at stays zero so Enqueue uses the database's now().
 	if ts := spec.GetRunAt(); ts != nil {
 		if err := ts.CheckValid(); err != nil {
 			return zero, status.Error(codes.InvalidArgument, "run_at is invalid")
@@ -141,8 +125,6 @@ func specToParams(spec *hopperv1.JobSpec) (store.EnqueueParams, error) {
 	return p, nil
 }
 
-// parseID turns a wire id into a uuid. Field is named so the message says
-// which one was wrong on a request carrying both an id and a lease_id.
 func parseID(field, s string) (uuid.UUID, error) {
 	if s == "" {
 		return uuid.UUID{}, status.Errorf(codes.InvalidArgument, "%s is required", field)

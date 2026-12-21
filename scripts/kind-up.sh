@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# Brings up hopper on the local kind cluster "hopper": creates the cluster if it
-# does not exist, builds the three images under a fresh tag, loads them into
-# the node, and installs or upgrades the chart into a namespace that enforces
-# the restricted Pod Security Standard. Extra arguments go to helm:
-#
+# Builds the images under a fresh tag, loads them into the kind cluster
+# "hopper" (created if needed), and installs the chart into a namespace that
+# enforces the restricted Pod Security Standard. Extra arguments go to helm:
 #   scripts/kind-up.sh --set worker.replicas=3
-#
-# HOPPER_CONFORMANCE_WORKER=java runs the Java example worker as the chart's
-# worker instead of the Go one (docs/design/conformance.md);
-# HOPPER_CONFORMANCE_WORKER_MEMORY sets its memory limit (default 384Mi).
-#
-# Every kubectl and helm call names the kind-hopper context, so this never
-# touches another cluster.
+# HOPPER_CONFORMANCE_WORKER=java uses the Java example worker
+# (HOPPER_CONFORMANCE_WORKER_MEMORY sets its limit, default 384Mi).
+# Every call names the kind-hopper context.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,9 +34,6 @@ for bin in broker worker hopperctl; do
   images+=("$image")
 done
 
-# HOPPER_CONFORMANCE_WORKER=java runs the Java example worker as the chart's
-# worker (docs/design/conformance.md): built from java/ under the same tag,
-# set as worker.image, with the memory limit the Compose runs settled on.
 worker_args=()
 if [ "${HOPPER_CONFORMANCE_WORKER:-}" = java ]; then
   image="ghcr.io/rpasco787/hopper-example-worker:$tag"

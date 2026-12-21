@@ -33,13 +33,10 @@ final class CreditLedger {
     private boolean reconciled;
 
     /**
-     * Stamps n units under the lock that counts them, releases it, then runs send, which hands
-     * the message carrying them to the transport. The instant is read before the send, and the
-     * units are counted before it, so a delivery that answers the send before it returns finds
-     * them (the Go SDK's "reserve before sending", stream.go:306-310). The lock is not held
-     * across send: a send that blocks must not stop the reader from matching. A send that throws
-     * keeps its units, which reconcile returns exactly once. Only the session's one writer, and
-     * the subscription before the writer starts, call this.
+     * Stamps and counts n units, then runs send outside the lock: counting first means a
+     * delivery that answers before send returns still finds them, and a blocking send must not
+     * stop the reader from matching. A send that throws keeps its units for reconcile. Only the
+     * session's single writer (or the subscription before it starts) calls this.
      */
     void reserveAndSend(int n, TimeSource time, Runnable send) {
         if (n > 0) {
@@ -98,10 +95,8 @@ final class CreditLedger {
     }
 
     /**
-     * Returns the credit this stream will never spend, exactly once. It runs only after the
-     * reader and the writer have both stopped: before that a delivery could still arrive against
-     * a send whose outcome is unknown, and refunding early would let the worker run more
-     * handlers than it has tokens for.
+     * Returns the unspent credit, exactly once. Call only after the reader and writer have both
+     * stopped: refunding while a delivery can still arrive would oversubscribe the tokens.
      */
     void reconcile(Capacity capacity) {
         int n;

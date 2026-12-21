@@ -11,44 +11,31 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// errDeliveryDone releases a handler context once its delivery is over. It is
-// never reported: by the time it is used the handler has already returned.
+// errDeliveryDone releases a handler context once its delivery is over.
 var errDeliveryDone = errors.New("worker: delivery finished")
 
-// errHandlerPanicked marks a recovered panic so the observer can report it
-// separately from a returned error. It is unexported, so a handler cannot
-// forge the status; the Nack text is unchanged.
+// errHandlerPanicked marks a recovered panic for the observer. Unexported so a
+// handler cannot forge it.
 var errHandlerPanicked = errors.New("worker: handler panicked")
 
-// execute owns one delivery from dispatch to confirmation. It runs on the
-// delivery's own goroutine, holding that delivery's capacity token for the
-// whole of it — validation, execution and confirmation alike.
+// execute owns one delivery from dispatch to confirmation, holding its capacity token.
 func (w *Worker) execute(lc *lifecycle, wk *work, rpc hopperv1.HopperServiceClient, d *delivery) {
 	log := w.log.With(
 		"job_id", d.job.ID, "lease_id", d.leaseID, "queue", d.job.Queue, "attempt", d.job.Attempt)
 
-	// The handler's context descends from the force context, so it keeps the
-	// caller's values, survives the caller's own cancellation, and still ends
-	// at the shutdown deadline. Its cause is how a handler learns which of the
-	// four reasons stopped it.
+	// Survives caller cancellation but ends at the shutdown deadline.
 	handlerCtx, cancelHandler := context.WithCancelCause(lc.forceCtx)
 	defer cancelHandler(errDeliveryDone)
 
 	hb := newHeartbeat(lc.forceCtx, rpc, w.log, d, cancelHandler)
-	// Idempotent, and needed on every path: an acquisition that failed still
-	// left a context hanging off the force context, and one per delivery adds up.
+	// Runs on every path, including a failed acquisition.
 	defer hb.stop()
 
 	if deadline, fresh := w.startDeadline(d); fresh {
-		// The credit rule: the broker leased this row after the credit it
-		// was matched to was sent, so the lease runs at least until then plus
-		// the grant. A cancellation since is learned at the first renewal or
-		// the confirmation (docs/semantics.md §10).
+		// A later cancellation is learned at the first renewal or confirmation (docs/semantics.md §10).
 		hb.lease.establish(deadline)
 	} else if err := hb.acquire(d.acquisitionBudget()); err != nil {
-		// Nothing was started and nothing is safe to mutate: without proven
-		// ownership a Nack would be a stale worker writing to someone else's
-		// job. The lease simply expires and the broker redelivers it.
+		// Without proven ownership even a Nack is unsafe; let the lease expire.
 		log.Warn("lease not confirmed; leaving the job to be redelivered", "err", err)
 		return
 	}
@@ -62,9 +49,7 @@ func (w *Worker) execute(lc *lifecycle, wk *work, rpc hopperv1.HopperServiceClie
 		nackUnstarted(wk, c, log, fmt.Sprintf("no handler is registered for queue %q", d.job.Queue))
 		return
 	}
-	// Acceptance is the linearization point against shutdown. Winning it means
-	// this handler runs and the drain waits for it; losing it means user code
-	// never starts and the job goes back now rather than after a lease expiry.
+	// Linearization point against shutdown: lose and the job is returned unstarted.
 	if !wk.acceptHandler() {
 		nackUnstarted(wk, c, log, "the worker was shutting down; this job was never started")
 		return
@@ -78,9 +63,7 @@ func (w *Worker) execute(lc *lifecycle, wk *work, rpc hopperv1.HopperServiceClie
 	handlerDuration := time.Since(started)
 	w.opts.Observer.HandlerFinished(d.job.Queue, handlerStatus(err), handlerDuration)
 
-	// Stop renewal before confirming. This cancels the heartbeat RPC in flight,
-	// which is our own doing rather than a rejection, so the lease stays live
-	// and the confirmation below runs under the last deadline it won.
+	// Stop renewal before confirming; cancelling our own heartbeat isn't a rejection.
 	hb.stop()
 	var message string
 	var loggedErr any
@@ -94,9 +77,7 @@ func (w *Worker) execute(lc *lifecycle, wk *work, rpc hopperv1.HopperServiceClie
 	wk.confirming()
 
 	if lc.forceCtx.Err() != nil {
-		// A handler that outlived the shutdown deadline. Its job was already
-		// counted as abandoned and its lease will expire; confirming now would
-		// be writing after the worker promised it had stopped.
+		// Already counted as abandoned; don't write after the worker stopped.
 		log.Warn("handler returned after the shutdown deadline; not confirming",
 			"cause", context.Cause(lc.forceCtx))
 		return
@@ -120,14 +101,8 @@ func (w *Worker) startDeadline(d *delivery) (time.Time, bool) {
 	return freshDeadline(d.creditSentAt, d.receivedAt, d.grant)
 }
 
-// nackUnstarted returns a job the SDK knows never started: an unregistered
-// queue, or a delivery that lost the race with shutdown.
-//
-// This is not the same as a job the SDK is merely unsure about. The attempt has
-// already been counted at lease time, so this Nack consumes it and applies the
-// store's retry policy: on the final attempt the job becomes dead without any
-// handler ever having run. That is the honest trade for returning it in
-// milliseconds rather than after a whole lease expires.
+// nackUnstarted returns a job that never started. The Nack consumes the attempt, so on the
+// final attempt the job goes dead without having run.
 func nackUnstarted(wk *work, c *confirmer, log *slog.Logger, reason string) {
 	wk.confirming()
 	log.Info("nacking an unstarted job", "reason", reason)
@@ -135,17 +110,12 @@ func nackUnstarted(wk *work, c *confirmer, log *slog.Logger, reason string) {
 	logConfirmation(log, "nack", outcome, err)
 }
 
-// invoke runs the handler and turns a panic into an ordinary error, so one bad
-// payload fails its own job instead of taking the worker down with it.
-//
-// The boundary is this goroutine only. A panic in a goroutine the handler
-// started itself unwinds to the runtime and kills the process, as it does
-// anywhere else in Go; recover cannot reach across goroutines.
+// invoke runs the handler and turns a panic on this goroutine into an error.
+// Panics in goroutines the handler starts still crash the process.
 func invoke(ctx context.Context, d *delivery) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			// The stack is bounded when it becomes a Nack message, which is
-			// where an unbounded one would otherwise reach the database.
+			// sanitizeError bounds the stack before it reaches the database.
 			err = fmt.Errorf("%w: %v\n%s", errHandlerPanicked, p, debug.Stack())
 		}
 	}()

@@ -10,9 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// gate is a batch function the test steps through: each batch reports its
-// items on started and waits for its results on finish, or for its context
-// to end.
+// gate is a batch function the test steps through via started and finish.
 type gate struct {
 	started chan []int
 	finish  chan []error
@@ -196,10 +194,8 @@ func TestAStatementRunsWhileAnyCallerWaits(t *testing.T) {
 	require.NoError(t, waitIdle(t, b, time.Second), "the statement was cancelled once nobody waited")
 }
 
-// TestALoneCallersDeadlineCancelsItsStatement: a caller's deadline ends a
-// statement it waits for alone. A copied deadline would end it too, but only
-// cancellation reaches it when the caller is cancelled rather than timed out.
-// Here the statement sees Canceled from the batcher, not its own cap.
+// TestALoneCallersDeadlineCancelsItsStatement: the statement sees Canceled
+// from the batcher when its only caller leaves, not its own cap.
 func TestALoneCallersDeadlineCancelsItsStatement(t *testing.T) {
 	ended := make(chan error, 1)
 	b := newBatcher(64, 1, func(ctx context.Context, items []int) []error {

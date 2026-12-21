@@ -2,18 +2,16 @@ package worker
 
 import "time"
 
-// Observer receives handler lifecycle events, for metrics. It is called
-// synchronously on the delivery's goroutine, so implementations must be safe
-// for concurrent use, fast and non-blocking, and must not panic: the SDK does
-// not recover an observer. A nil Observer in Options observes nothing.
-//
-// Time spent in HandlerFinished delays the Ack or Nack and uses up lease time.
+// Observer receives handler lifecycle events, for metrics. It runs
+// synchronously on the delivery's goroutine: it must be concurrency-safe, fast
+// and must not panic (the SDK does not recover it). Time spent in
+// HandlerFinished delays the Ack or Nack and uses up lease time.
 type Observer interface {
-	// HandlerStarted is called once the handler has been accepted to run, and
-	// never for a delivery that was nacked unstarted.
+	// HandlerStarted is called when a handler starts; never for a delivery
+	// nacked unstarted.
 	HandlerStarted(queue string)
-	// HandlerFinished is called when the handler returns, with how it returned
-	// and its wall time from start to return.
+	// HandlerFinished is called when the handler returns, with its status and
+	// wall time.
 	HandlerFinished(queue string, status HandlerStatus, d time.Duration)
 }
 

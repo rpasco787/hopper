@@ -4,13 +4,8 @@
 // - protoc             (unknown)
 // source: hopper/v1/hopper.proto
 
-// Package hopper.v1 is the wire contract for the broker. It is the only way
-// into hopper from outside the process: workers, producers and the CLI all
-// speak it, and none of them has a database connection.
-//
-// Behaviour is specified in docs/semantics.md, which is authoritative. The
-// comments here say what each field means on the wire; they do not restate the
-// guarantees.
+// Package hopper.v1 is the broker's wire contract. docs/semantics.md is
+// authoritative for behaviour.
 
 package hopperv1
 
@@ -42,19 +37,15 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-// operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-// Ack/Nack/Heartbeat against it.
+// HopperService is the whole API.
 type HopperServiceClient interface {
 	Enqueue(ctx context.Context, in *EnqueueRequest, opts ...grpc.CallOption) (*EnqueueResponse, error)
 	EnqueueBatch(ctx context.Context, in *EnqueueBatchRequest, opts ...grpc.CallOption) (*EnqueueBatchResponse, error)
 	Cancel(ctx context.Context, in *CancelRequest, opts ...grpc.CallOption) (*CancelResponse, error)
 	GetJob(ctx context.Context, in *GetJobRequest, opts ...grpc.CallOption) (*GetJobResponse, error)
 	ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error)
-	// LeaseJobs is bidirectional so the worker can return credit as handlers
-	// finish. A server-stream cannot carry that signal, and the broker cannot
-	// infer it from Ack: brokers are stateless, so a worker's Ack may land on a
-	// different replica than its stream.
+	// LeaseJobs is bidirectional to carry credit: brokers are stateless, so an
+	// Ack may reach a different replica than the stream and can't signal it.
 	LeaseJobs(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[LeaseJobsRequest, LeaseJobsResponse], error)
 	Ack(ctx context.Context, in *AckRequest, opts ...grpc.CallOption) (*AckResponse, error)
 	Nack(ctx context.Context, in *NackRequest, opts ...grpc.CallOption) (*NackResponse, error)
@@ -166,19 +157,15 @@ func (c *hopperServiceClient) Heartbeat(ctx context.Context, in *HeartbeatReques
 // All implementations must embed UnimplementedHopperServiceServer
 // for forward compatibility.
 //
-// HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-// operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-// Ack/Nack/Heartbeat against it.
+// HopperService is the whole API.
 type HopperServiceServer interface {
 	Enqueue(context.Context, *EnqueueRequest) (*EnqueueResponse, error)
 	EnqueueBatch(context.Context, *EnqueueBatchRequest) (*EnqueueBatchResponse, error)
 	Cancel(context.Context, *CancelRequest) (*CancelResponse, error)
 	GetJob(context.Context, *GetJobRequest) (*GetJobResponse, error)
 	ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error)
-	// LeaseJobs is bidirectional so the worker can return credit as handlers
-	// finish. A server-stream cannot carry that signal, and the broker cannot
-	// infer it from Ack: brokers are stateless, so a worker's Ack may land on a
-	// different replica than its stream.
+	// LeaseJobs is bidirectional to carry credit: brokers are stateless, so an
+	// Ack may reach a different replica than the stream and can't signal it.
 	LeaseJobs(grpc.BidiStreamingServer[LeaseJobsRequest, LeaseJobsResponse]) error
 	Ack(context.Context, *AckRequest) (*AckResponse, error)
 	Nack(context.Context, *NackRequest) (*NackResponse, error)

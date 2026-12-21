@@ -9,9 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestUndisturbedRunIsClean is the control: the same stack and accounting
-// with nothing broken must show every job completing on its first lease. If
-// this fails, no other result in the suite means anything.
+// TestUndisturbedRunIsClean is the control: with nothing broken every job
+// completes on its first lease. If this fails, no other result means anything.
 func TestUndisturbedRunIsClean(t *testing.T) {
 	s := up(t, "control")
 	run := s.enqueue("control", 1000, 100)

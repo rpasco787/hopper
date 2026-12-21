@@ -35,9 +35,8 @@ final class Delivery {
     }
 
     /**
-     * Validates a leased row the way the broker's own conversion built it. Everything a delivery
-     * needs must be present and sensible: an invented default would be the SDK asserting
-     * ownership of a job on no evidence. receivedNanos is when it was read off the stream.
+     * Validates a leased job; every field must be present and sensible, never defaulted.
+     * receivedNanos is when it was read off the stream.
      */
     static Delivery parse(io.github.rpasco787.hopper.proto.v1.Job p, long receivedNanos)
             throws MalformedDeliveryException {
@@ -65,8 +64,7 @@ final class Delivery {
             throw new MalformedDeliveryException("job " + id + " has a lease of " + GoDuration.format(Duration.ofNanos(grant)));
         }
         Instant createdAt = instant(id, "created_at", p.hasCreatedAt(), p.getCreatedAt());
-        // attempts is counted at lease time, so a leased row is on at least its first delivery;
-        // max_attempts is never stored as zero (the store substitutes its default at enqueue).
+        // attempts is counted at lease time; max_attempts is never stored as zero.
         if (p.getAttempts() < 1) {
             throw new MalformedDeliveryException("job " + id + " reports attempt " + p.getAttempts());
         }
@@ -117,10 +115,7 @@ final class Delivery {
         return handler;
     }
 
-    /**
-     * How long the check may spend proving ownership, fixed at receipt so a slow broker can't
-     * walk a delivery forward: receivedAt + G − margin.
-     */
+    /** Deadline for proving ownership, fixed at receipt: receivedAt + G − margin. */
     long acquisitionBudget() {
         return StartRule.deadlineFrom(receivedAt, grantNanos);
     }

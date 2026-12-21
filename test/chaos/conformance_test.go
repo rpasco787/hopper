@@ -26,26 +26,22 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// grant is the lease every conformance stack grants: Compose's
-// HOPPER_LEASE_DURATION (docker-compose.yml), docs/design/conformance.md.
+// grant must match HOPPER_LEASE_DURATION in docker-compose.yml.
 const grant = 30 * time.Second
 
-// conf is a chaos stack with the helpers the conformance scenarios share. Its
-// methods that an eventually condition may call never fail the test; the rest
-// fail it on s.t, which step points at the running subtest.
+// conf is a chaos stack with the conformance helpers. Methods an eventually
+// condition may call never fail the test; the rest fail it on s.t.
 type conf struct {
 	*stack
-	// services are the Compose services whose containers are the workers under
-	// test: worker, and worker-go once a mixed fleet adds it.
+	// services are the worker services under test: worker, plus worker-go in a mixed fleet.
 	services []string
-	// hostnames caches each container's hostname, which a worker's id is built on.
+	// hostnames caches container hostnames, which worker ids are built on.
 	hostnames map[string]string
 }
 
-// conform brings up a fresh stack, and waits until a broker has accepted each
-// worker's subscription, not merely until the worker says it opened one: the
-// Java SDK logs that line when it hands the subscription to grpc-java, which
-// can be before any connection exists (docs/design/conformance.md).
+// conform brings up a fresh stack and waits until a broker has accepted each
+// worker's subscription. The worker's own "opened" line isn't enough: the Java
+// SDK logs it before any connection exists.
 func conform(t *testing.T, name string, env ...string) *conf {
 	t.Helper()
 	c := &conf{stack: up(t, name, env...), services: []string{"worker"}, hostnames: map[string]string{}}
@@ -55,10 +51,9 @@ func conform(t *testing.T, name string, env ...string) *conf {
 	return c
 }
 
-// step runs f as a subtest with the stack's t pointed at the subtest's, and
-// restores the parent's after. The stack's methods call require on s.t, and a
-// parent's FailNow from a subtest's goroutine is illegal. Subtests never run in
-// parallel, so nothing else reads s.t meanwhile.
+// step runs f as a subtest with c.t pointed at the subtest's: calling the
+// parent's FailNow from a subtest goroutine is illegal. Safe because subtests
+// never run in parallel.
 func (c *conf) step(t *testing.T, name string, f func(t *testing.T)) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
@@ -69,8 +64,7 @@ func (c *conf) step(t *testing.T, name string, f func(t *testing.T)) {
 	})
 }
 
-// scale runs n containers of service and waits until a broker has accepted
-// each one.
+// scale runs n containers of service and waits until a broker accepts each.
 func (c *conf) scale(service string, n int) {
 	c.t.Helper()
 	c.compose(upLimit, "up", "-d", "--no-build", "--no-recreate", "--wait",
@@ -80,8 +74,8 @@ func (c *conf) scale(service string, n int) {
 	}
 }
 
-// addGoWorkers adds n Go workers beside the worker service, for the mixed
-// fleet. worker-go exists only when HOPPER_CONFORMANCE_WORKER names an image.
+// addGoWorkers adds n Go workers for the mixed fleet; worker-go exists only
+// when HOPPER_CONFORMANCE_WORKER names an image.
 func (c *conf) addGoWorkers(n int) {
 	c.t.Helper()
 	require.NotEmpty(c.t, workerImage, "worker-go exists only beside a named worker image")
@@ -91,7 +85,6 @@ func (c *conf) addGoWorkers(n int) {
 	c.scale("worker-go", n)
 }
 
-// workers are the containers of every worker service, sorted.
 func (c *conf) workers() []string {
 	c.t.Helper()
 	var all []string
@@ -116,8 +109,7 @@ func (c *conf) names(service string) []string {
 	return names
 }
 
-// streams is `docker logs` with stdout and stderr kept apart. It never fails
-// the test.
+// streams is `docker logs` with stdout and stderr kept apart. Never fails the test.
 func (c *conf) streams(ctx context.Context, name string) (stdout, stderr []byte, err error) {
 	cmd := exec.CommandContext(ctx, "docker", "logs", name)
 	cmd.WaitDelay = 5 * time.Second
@@ -127,8 +119,7 @@ func (c *conf) streams(ctx context.Context, name string) (stdout, stderr []byte,
 	return o.Bytes(), e.Bytes(), err
 }
 
-// workerID is the id a container's worker subscribes with: both images run the
-// worker as PID 1, so <hostname>-1. "" when it cannot be read.
+// workerID is <hostname>-1: both images run the worker as PID 1. "" if unreadable.
 func (c *conf) workerID(name string) string {
 	if h, ok := c.hostnames[name]; ok {
 		return h + "-1"
@@ -143,8 +134,8 @@ func (c *conf) workerID(name string) string {
 	return h + "-1"
 }
 
-// acceptedCount is how many times a broker logged "lease stream opened" for
-// the container's worker id. It never fails the test.
+// acceptedCount counts brokers' "lease stream opened" lines for the
+// container's worker id. Never fails the test.
 func (c *conf) acceptedCount(name string) int {
 	id := c.workerID(name)
 	if id == "" {
@@ -173,22 +164,20 @@ func (c *conf) acceptedCount(name string) int {
 	return n
 }
 
-// awaitAccepted waits until a broker has logged more "lease stream opened"
-// lines for the container's worker than before (D10).
+// awaitAccepted waits until acceptedCount exceeds before.
 func (c *conf) awaitAccepted(name string, before int) {
 	c.t.Helper()
 	c.eventually(func() bool { return c.acceptedCount(name) > before },
 		time.Minute, 250*time.Millisecond, "no broker accepted %s's subscription (it had %d before)", name, before)
 }
 
-// newRun names a run, unique within the stack. Its jobs' idempotency keys are
-// <run>-<i>, which is what rows selects them by.
+// newRun names a run, unique within the stack.
 func (c *conf) newRun(name string) string {
 	return fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
 }
 
-// enqueueJobs adds one job per payload to the run, in one EnqueueBatch, keyed
-// <run>-<i>, and returns their ids in order.
+// enqueueJobs enqueues one job per payload keyed <run>-<i> (rows selects by
+// that key) and returns their ids in order.
 func (c *conf) enqueueJobs(run, queue string, payloads []string, maxAttempts int32, priority int16) []uuid.UUID {
 	c.t.Helper()
 	jobs := make([]client.Job, len(payloads))
@@ -208,8 +197,6 @@ func (c *conf) enqueueJobs(run, queue string, payloads []string, maxAttempts int
 	return ids
 }
 
-// cancel cancels a job through the Go client and requires it to report the
-// job cancelled.
 func (c *conf) cancel(id uuid.UUID) {
 	c.t.Helper()
 	ctx, cancel := c.within(rpcLimit)
@@ -219,9 +206,8 @@ func (c *conf) cancel(id uuid.UUID) {
 	require.Equal(c.t, "JOB_STATE_CANCELLED", res.State, "job %s", id)
 }
 
-// awaitLeased polls the job's row every 2 ms until its state is leased, so a
-// caller can cancel at the instant a broker took the lease (§10). It never
-// misses the state for long: the worker's ownership check and start follow it.
+// awaitLeased polls every 2ms until the job is leased, so a caller can cancel
+// right as a broker takes the lease (§10).
 func (c *conf) awaitLeased(id uuid.UUID, timeout time.Duration) {
 	c.t.Helper()
 	c.eventually(func() bool {
@@ -239,9 +225,8 @@ func (c *conf) awaitLeased(id uuid.UUID, timeout time.Duration) {
 	}, timeout, 2*time.Millisecond, "job %s never became leased", id)
 }
 
-// awaitLine waits until some worker's stdout has a line about the job with one
-// of msgs, and returns which message it was and when it was logged (the Docker
-// VM's clock).
+// awaitLine waits for a worker line about the job with one of msgs and returns
+// the message and its time (Docker VM clock).
 func (c *conf) awaitLine(id uuid.UUID, msgs []string, timeout time.Duration) (string, time.Time) {
 	c.t.Helper()
 	var msg string
@@ -267,7 +252,7 @@ func (c *conf) awaitLine(id uuid.UUID, msgs []string, timeout time.Duration) (st
 	return msg, at
 }
 
-// workerNames is every worker container, without failing the test.
+// workerNames is workers without failing the test.
 func (c *conf) workerNames() []string {
 	var all []string
 	for _, svc := range c.services {
@@ -277,7 +262,7 @@ func (c *conf) workerNames() []string {
 	return all
 }
 
-// rows reads the run's jobs as the judges read them, from every shard.
+// rows reads the run's jobs from every shard.
 func (c *conf) rows(run string) []accounting.Row {
 	c.t.Helper()
 	ctx, cancel := c.within(reportLimit)
@@ -300,7 +285,6 @@ func (c *conf) rows(run string) []accounting.Row {
 	return got
 }
 
-// exitCode is the container's last exit code.
 func (c *conf) exitCode(name string) int {
 	c.t.Helper()
 	out := c.run(quickLimit, "inspect", "--format", "{{.State.ExitCode}}", name)
@@ -309,8 +293,7 @@ func (c *conf) exitCode(name string) int {
 	return n
 }
 
-// finishedAt is when the container's last process ended, on the Docker VM's
-// clock (never compare it with the host's).
+// finishedAt is on the Docker VM's clock; never compare it with the host's.
 func (c *conf) finishedAt(name string) time.Time {
 	c.t.Helper()
 	out := c.run(quickLimit, "inspect", "--format", "{{.State.FinishedAt}}", name)
@@ -319,7 +302,6 @@ func (c *conf) finishedAt(name string) time.Time {
 	return at
 }
 
-// evidence captures the run's rows and every worker's two streams.
 func (c *conf) evidence(run string, exits map[string]int) accounting.Evidence {
 	c.t.Helper()
 	ev := accounting.Evidence{Rows: c.rows(run), Stdout: map[string][]byte{}, Stderr: map[string][]byte{}, Exits: exits}
@@ -333,11 +315,9 @@ func (c *conf) evidence(run string, exits map[string]int) accounting.Evidence {
 	return ev
 }
 
-// judge captures the run's evidence, judges it against e, and keeps both in
-// the scenario's evidence directory: the files accounting.WriteEvidence writes,
-// and judgement.txt. A confirmation's log line is written just after its row
-// commits, so while problems remain it captures again, once a second for up to
-// 15 s. It then requires there to be none, and logs one summary line.
+// judge captures the run's evidence, judges it against e, saves both, and
+// requires no problems. It re-captures for up to 15s while problems remain:
+// a confirmation's log line is written just after its row commits.
 func (c *conf) judge(name, run string, e accounting.Expect, exits map[string]int) {
 	c.t.Helper()
 	var ev accounting.Evidence
@@ -361,8 +341,7 @@ func (c *conf) judge(name, run string, e accounting.Expect, exits map[string]int
 	require.Empty(c.t, problems, "scenario %s: evidence in %s", name, dir)
 }
 
-// summarize is the line judge logs: the run's counts, causes and extras, each
-// process's peak, and which outcome each cancelled job saw.
+// summarize is the line judge logs.
 func (c *conf) summarize(e accounting.Expect, ev accounting.Evidence) string {
 	var logs []accounting.Log
 	for _, w := range slices.Sorted(maps.Keys(ev.Stdout)) {
@@ -383,8 +362,7 @@ func (c *conf) summarize(e accounting.Expect, ev accounting.Evidence) string {
 	return s
 }
 
-// openDeliveries is how many deliveries the container's current process has
-// open by its log.
+// openDeliveries counts the container's open deliveries by its log.
 func (c *conf) openDeliveries(name string) int {
 	c.t.Helper()
 	ctx, cancel := c.within(logsLimit)
@@ -396,8 +374,8 @@ func (c *conf) openDeliveries(name string) int {
 	return accounting.OpenDeliveries(l)
 }
 
-// startedJobs is how many of the run's jobs some worker has logged "job
-// started" for. It never fails the test, so an eventually condition can call it.
+// startedJobs counts the run's jobs some worker logged as started. Never fails
+// the test.
 func (c *conf) startedJobs(run string) int {
 	ctx, cancel := c.within(dbLimit)
 	ids := map[string]bool{}

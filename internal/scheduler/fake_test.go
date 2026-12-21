@@ -13,10 +13,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// barrier is the default budget for a harness wait, following the convention
-// in worker/fake_test.go: long enough that a loaded machine does not trip it,
-// short enough to beat go test's own timeout, so a stuck test names what it
-// was waiting for instead of running out the clock.
+// barrier bounds harness waits, so a stuck test fails before go test's timeout.
 const barrier = 10 * time.Second
 
 // dueResponse is one scripted answer to DueSchedules.
@@ -25,17 +22,13 @@ type dueResponse struct {
 	dbNow     time.Time
 }
 
-// advanceCall records one AdvanceSchedule invocation.
 type advanceCall struct {
 	name     string
 	from, to time.Time
 }
 
-// fakeStore is a mutex-guarded in-memory scheduler.Store, following the
-// conventions in worker/fake_test.go: nothing here calls require or FailNow
-// from a non-test goroutine (Scheduler.Run drives every call from its own
-// goroutine), and every accessor returns a copy of its snapshot rather than a
-// reference into fake state a caller could race with.
+// fakeStore is a mutex-guarded in-memory Store. It never calls require from
+// Run's goroutine, and accessors return copies.
 type fakeStore struct {
 	mu sync.Mutex
 
@@ -51,16 +44,14 @@ type fakeStore struct {
 	checks         int
 	releases       int
 
-	// hangs: a call blocks until its context ends, as on a silent network
-	// path. checkHangsFrom makes the Nth Check and every later one hang
-	// (1-based; 0 never). deadlines records, per call ("try", "check", "due",
-	// "now", "release"), how long its context had left; -1 means no deadline.
+	// A hanging call blocks until its context ends. checkHangsFrom: the Nth
+	// Check (1-based) and later hang; 0 never. deadlines records per call name
+	// how long its context had left; -1 means no deadline.
 	tryHangs, dueHangs, nowHangs bool
 	checkHangsFrom               int
 	deadlines                    map[string][]time.Duration
 
-	// events is an ordered log of "check"/"due", for tests that assert
-	// interleaving (Decision 11: one DueSchedules call per Check).
+	// events is an ordered log of "check"/"due".
 	events []string
 
 	// due schedules
@@ -82,8 +73,7 @@ type fakeStore struct {
 	nowCalls int
 	nowErr   error
 
-	// upsert / delete. existing holds the names of rows already in the table,
-	// so a prune can be observed deleting the ones its keep list omits.
+	// upsert / delete. existing holds the names of rows in the table.
 	upserts   []store.CronScheduleSpec
 	upsertErr error
 	deletes   [][]string
@@ -94,8 +84,8 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{now: time.Now(), dedup: map[string]store.Job{}, existing: map[string]bool{}, deadlines: map[string][]time.Duration{}}
 }
 
-// hang records how long ctx had left and, when block is set, waits for ctx to
-// end. Callers hold f.mu; hang releases it while it waits and takes it back.
+// hang records ctx's remaining time and, if block, waits for ctx to end.
+// Callers hold f.mu; hang releases it while waiting.
 func (f *fakeStore) hang(ctx context.Context, call string, block bool) error {
 	left := time.Duration(-1)
 	if dl, ok := ctx.Deadline(); ok {
@@ -255,9 +245,6 @@ func (f *fakeStore) DeleteSchedulesExcept(_ context.Context, keep []string) (int
 	return removed, nil
 }
 
-// Snapshot accessors. Each returns a copy so a caller cannot race the fake's
-// own goroutine (Scheduler.Run) by mutating what it reads.
-
 func (f *fakeStore) dueCallsSnapshot() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -338,10 +325,7 @@ func (f *fakeStore) tryLeaderCallCount() int {
 	return f.tryLeaderCalls
 }
 
-// fakeLeadership is the store.Leadership a fakeStore hands out. Check and
-// Release both report back to the fakeStore they came from, so a test
-// configures behavior on one shared fakeStore rather than reaching into each
-// leadership instance.
+// fakeLeadership reports Check and Release back to its fakeStore.
 type fakeLeadership struct {
 	f *fakeStore
 
@@ -400,9 +384,8 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// run is a Scheduler.Run running in the background, mirroring worker/fake_test.go's
-// run/runWorker: done is close-only so cleanup and an explicit wait can both
-// safely receive from it.
+// run is a background Scheduler.Run. done is close-only so cleanup and wait
+// can both receive from it.
 type run struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -449,8 +432,6 @@ func (r *run) stopAndWait(t *testing.T) error {
 	return r.wait(t)
 }
 
-// requireEventually is require.Eventually with this file's barrier and a
-// short, consistent poll tick.
 func requireEventually(t *testing.T, condition func() bool, msg string) {
 	t.Helper()
 	require.Eventually(t, condition, barrier, 2*time.Millisecond, msg)

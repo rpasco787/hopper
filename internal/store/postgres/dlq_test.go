@@ -11,7 +11,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// deadJob enqueues a one-shot job on queue and fails it, returning the dead row.
+// deadJob enqueues a one-shot job on queue, fails it, and returns the dead row.
 func deadJob(t *testing.T, ctx context.Context, s *Store, queue string) store.Job {
 	t.Helper()
 	_, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: queue, MaxAttempts: 1})
@@ -58,7 +58,6 @@ func TestListDeadPagesInFinishedOrder(t *testing.T) {
 			require.False(t, seen[j.ID], "job %s returned twice", j.ID)
 			seen[j.ID] = true
 			if pages > 1 || len(seen) > 1 {
-				// Strictly after the previous row in (finished_at, id) order.
 				require.False(t, j.FinishedAt.Before(*last.FinishedAt))
 			}
 			last = j
@@ -72,10 +71,8 @@ func TestListDeadPagesInFinishedOrder(t *testing.T) {
 	require.False(t, seen[completed.ID])
 }
 
-// pinFinishedAt forces the given rows' finished_at to an exact, identical
-// timestamp via raw SQL, following the forceState/expireLease pattern (see
-// ack_test.go and reap_test.go): deadJob's Enqueue/Lease/Nack round-trip each
-// call its own now(), so a tie can never occur through the public API alone.
+// pinFinishedAt sets rows' finished_at to at with raw SQL; the public API can't
+// produce a tie.
 func pinFinishedAt(t *testing.T, ids []uuid.UUID, at time.Time) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(),
@@ -83,10 +80,8 @@ func pinFinishedAt(t *testing.T, ids []uuid.UUID, at time.Time) {
 	require.NoError(t, err)
 }
 
-// TestListDeadTiebreaksOnID proves the id half of the (finished_at, id)
-// cursor comparison actually breaks ties. It forces two dead jobs to share
-// one exact finished_at, then pages with limit=1 and asserts the lower id
-// comes first and the higher id comes second — never repeated, never skipped.
+// TestListDeadTiebreaksOnID: two dead jobs with the same finished_at page out
+// in id order, neither repeated nor skipped.
 func TestListDeadTiebreaksOnID(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -103,8 +98,6 @@ func TestListDeadTiebreaksOnID(t *testing.T) {
 	}
 	require.NotEqual(t, lo.ID, hi.ID)
 
-	// Sanity check: paging from nil with the same limit twice, without ever
-	// advancing the cursor, must deterministically return the same first row.
 	first1, err := s.ListDead(ctx, "q", 1, nil)
 	require.NoError(t, err)
 	require.Len(t, first1, 1)
@@ -139,7 +132,6 @@ func TestListDeadValidation(t *testing.T) {
 	require.Nil(t, got, "no dead jobs on that queue")
 }
 
-// rowExists reports whether a jobs row with id is present.
 func rowExists(t *testing.T, id uuid.UUID) bool {
 	t.Helper()
 	var n int
@@ -148,9 +140,8 @@ func rowExists(t *testing.T, id uuid.UUID) bool {
 	return n == 1
 }
 
-// TestDeadLetter is the docs/semantics.md §15 row "max_attempts failures →
-// dead; Redrive → available, attempts = 0". A job with max_attempts = 2 is
-// leased and nacked twice, dies, is redriven, and can be leased again as if new.
+// TestDeadLetter: max_attempts failures make a job dead, and Redrive makes it
+// leasable again with attempts = 0 (docs/semantics.md §15).
 func TestDeadLetter(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t).WithRetryPolicy(store.RetryPolicy{Base: time.Millisecond, Cap: time.Millisecond})
@@ -158,14 +149,12 @@ func TestDeadLetter(t *testing.T) {
 	enq, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", MaxAttempts: 2})
 	require.NoError(t, err)
 
-	// Attempt 1 fails: scheduled with backoff.
 	got, err := s.Lease(ctx, []string{"q"}, 1, time.Second, "w")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.NoError(t, s.Nack(ctx, got[0].ID, *got[0].LeaseID, "first"))
 	require.Equal(t, store.StateScheduled, readJob(t, enq.ID).State)
 
-	// Attempt 2 fails: dead.
 	time.Sleep(10 * time.Millisecond)
 	promoted, err := s.PromoteDue(ctx, 100)
 	require.NoError(t, err)
@@ -179,12 +168,10 @@ func TestDeadLetter(t *testing.T) {
 	require.Equal(t, store.StateDead, dead.State)
 	require.Equal(t, "second", *dead.LastError)
 
-	// Dead is terminal for the queue: not leasable.
 	none, err := s.Lease(ctx, []string{"q"}, 1, time.Second, "w")
 	require.NoError(t, err)
 	require.Empty(t, none)
 
-	// Operator redrives.
 	before := time.Now()
 	n, err := s.Redrive(ctx, []uuid.UUID{enq.ID})
 	require.NoError(t, err)
@@ -200,7 +187,6 @@ func TestDeadLetter(t *testing.T) {
 	require.Equal(t, *dead.LeaseID, *r.LeaseID, "lease_id is never cleared, even by redrive")
 	require.False(t, r.UpdatedAt.Before(dead.UpdatedAt))
 
-	// And it is leasable again as a first attempt.
 	got, err = s.Lease(ctx, []string{"q"}, 1, time.Second, "w")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -263,8 +249,7 @@ func TestPurgeReleasesIdempotencyKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Nack(ctx, got[0].ID, *got[0].LeaseID, "fatal"))
 
-	// The key is still held by the dead row, so the duplicate is handed that
-	// row rather than rejected (docs/semantics.md §8).
+	// The dead row still holds the key, so the duplicate gets it (§8).
 	dup, inserted, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", IdempotencyKey: &key})
 	require.NoError(t, err)
 	require.False(t, inserted)
@@ -275,7 +260,6 @@ func TestPurgeReleasesIdempotencyKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	// Key is free again.
 	again, inserted, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", IdempotencyKey: &key})
 	require.NoError(t, err)
 	require.True(t, inserted, "purging the row released the key")

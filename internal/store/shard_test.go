@@ -10,9 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The routing function is part of every keyed job's address. These values
-// are frozen: if this test fails, the change moves existing keys to other
-// shards, which is resharding (docs/design/sharding.md).
+// These values are frozen: if this fails, existing keys moved to other shards,
+// which is resharding (docs/design/sharding.md).
 func TestKeyShardIsFrozen(t *testing.T) {
 	cases := []struct {
 		queue, key string
@@ -66,8 +65,7 @@ func TestStampAndShardOf(t *testing.T) {
 	require.Equal(t, 0, got, "one shard never reads the byte")
 }
 
-// Stamping keeps a process's IDs in creation order: they already differ in
-// bytes 0-7 (time and google/uuid's monotonic sequence).
+// Stamping keeps a process's IDs in creation order.
 func TestStampKeepsOrder(t *testing.T) {
 	prev := StampShard(uuid.Must(uuid.NewV7()), 255)
 	for i := range 10_000 {

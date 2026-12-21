@@ -22,9 +22,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// startServer runs a real Server on a loopback port and returns it with a
-// client connection. Cleanup stops it hard, so a test that already shut it
-// down loses nothing.
+// startServer runs a real Server on loopback with a client connection.
+// Cleanup stops it hard.
 func startServer(t *testing.T, st store.Store, cfg Config, opts ...grpc.ServerOption) (*Server, *grpc.ClientConn) {
 	t.Helper()
 
@@ -181,7 +180,6 @@ func TestServerServesHealthAndTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Health is what the Kubernetes readiness probe will call in Session 8.
 	health, err := grpc_health_v1.NewHealthClient(conn).Check(ctx,
 		&grpc_health_v1.HealthCheckRequest{})
 	require.NoError(t, err)
@@ -191,15 +189,11 @@ func TestServerServesHealthAndTheService(t *testing.T) {
 		&hopperv1.EnqueueRequest{Job: &hopperv1.JobSpec{Queue: "q"}})
 	require.NoError(t, err)
 
-	// Shutdown must return, and Serve must return nil rather than an error.
 	require.NoError(t, srv.Shutdown(ctx))
 	require.NoError(t, <-served)
 }
 
-// TestServerShutdownEndsLeaseStreams is the property that makes a rolling
-// deploy safe. GracefulStop waits for in-flight RPCs; a lease stream has no
-// reason of its own to end, so without Drain the broker would hang until
-// SIGKILL and every in-flight job would be abandoned mid-handler.
+// Shutdown ends open lease streams; GracefulStop alone would hang on them.
 func TestServerShutdownEndsLeaseStreams(t *testing.T) {
 	t.Parallel()
 
@@ -216,8 +210,7 @@ func TestServerShutdownEndsLeaseStreams(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, stream.Send(subscribeMsg(1)))
 
-	// LeaseJobs owns its drain path and runs on the RPC's own goroutine. If
-	// drainStreams wrapped it, it would be counted here as an abandoned child.
+	// LeaseJobs drains itself; drainStreams must not wrap it.
 	require.Never(t, func() bool { return srv.service.auxActive.Load() != 0 },
 		200*time.Millisecond, 10*time.Millisecond, "lease streams bypass drainStreams")
 
@@ -232,16 +225,13 @@ func TestServerShutdownEndsLeaseStreams(t *testing.T) {
 	}
 }
 
-// drainedCleanly accepts how a drained auxiliary stream may look to its
-// client: an explicit Unavailable, a clean EOF, or the transport closing under
-// it, which gRPC also reports as Unavailable.
+// drainedCleanly reports whether err is how a drained auxiliary stream ends:
+// EOF or Unavailable (explicit or from the transport closing).
 func drainedCleanly(err error) bool {
 	return errors.Is(err, io.EOF) || status.Code(err) == codes.Unavailable
 }
 
-// TestServerShutdownEndsAuxiliaryStreams: health Watch (for the process and for
-// the named service) and a reflection stream are all open when Shutdown runs.
-// None has a reason to end, so GracefulStop would wait on them forever.
+// Shutdown ends open health Watch and reflection streams.
 func TestServerShutdownEndsAuxiliaryStreams(t *testing.T) {
 	t.Parallel()
 
@@ -281,8 +271,7 @@ func TestServerShutdownEndsAuxiliaryStreams(t *testing.T) {
 		t.Fatal("Shutdown did not return: an auxiliary stream was never ended")
 	}
 
-	// Every watch ends. A NOT_SERVING update may arrive first; anything that is
-	// not a drained-stream error is a failure.
+	// A NOT_SERVING update may arrive before the end.
 	for i, w := range watches {
 		var err error
 		for err == nil {
@@ -293,21 +282,19 @@ func TestServerShutdownEndsAuxiliaryStreams(t *testing.T) {
 	_, err = refl.Recv()
 	require.True(t, drainedCleanly(err), "reflection ended with %v", err)
 
-	// Both statuses, read from the health server itself since the listener is gone.
+	// Read from the health server directly: the listener is gone.
 	for _, name := range services {
 		resp, err := srv.health.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: name})
 		require.NoError(t, err)
 		require.Equal(t, grpc_health_v1.HealthCheckResponse_NOT_SERVING, resp.GetStatus(), "service %q", name)
 	}
 
-	// The child handlers were abandoned, not joined; gRPC cancelling their
-	// contexts is what lets them go.
+	// Abandoned handlers exit once gRPC cancels their contexts.
 	require.Eventually(t, func() bool { return srv.service.auxActive.Load() == 0 },
 		5*time.Second, 5*time.Millisecond, "auxiliary handlers must exit after the drain")
 }
 
-// TestServerShutdownWaitsForInFlightUnary: a unary mutation already running is
-// finished, not abandoned, by a graceful shutdown.
+// Graceful shutdown finishes an in-flight unary call.
 func TestServerShutdownWaitsForInFlightUnary(t *testing.T) {
 	t.Parallel()
 
@@ -343,9 +330,7 @@ func TestServerShutdownWaitsForInFlightUnary(t *testing.T) {
 	require.NoError(t, <-shutdown)
 }
 
-// TestServerShutdownDeadlineStopsHard: when the shutdown context expires with a
-// unary call still running, Shutdown reports the deadline and the connection is
-// torn down under the client.
+// At the shutdown deadline Shutdown stops hard and reports the deadline.
 func TestServerShutdownDeadlineStopsHard(t *testing.T) {
 	t.Parallel()
 
@@ -353,7 +338,7 @@ func TestServerShutdownDeadlineStopsHard(t *testing.T) {
 	srv, conn := startServer(t, &fakeStore{
 		enqueueFn: func(ctx context.Context, _ store.EnqueueParams) (store.Job, bool, error) {
 			close(entered)
-			<-ctx.Done() // a store call that honours cancellation, as pgx does
+			<-ctx.Done() // honours cancellation, as pgx does
 			return store.Job{}, false, ctx.Err()
 		},
 	}, Config{})

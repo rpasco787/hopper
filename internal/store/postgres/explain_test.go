@@ -51,9 +51,7 @@ func TestHotQueriesUseTheirIndexes(t *testing.T) {
 		args      []any
 	}{
 		{
-			// The sort is over at most n candidates per queue;
-			// TestLeaseCostDoesNotGrowWithTheBacklog and
-			// TestLeaseCostSkipsLockedCandidates bound what it reads.
+			// The sort is over at most n candidates per queue.
 			name:      "lease",
 			indexes:   []string{"jobs_lease_idx"},
 			allowSort: true,
@@ -124,9 +122,8 @@ func TestHotQueriesUseTheirIndexes(t *testing.T) {
 	}
 }
 
-// explainPrepared plans sql as a named prepared statement under mode
-// (force_custom_plan or force_generic_plan) on a fresh connection, so the
-// prepared statement never reaches the shared pool. args are SQL literals.
+// explainPrepared plans sql as a prepared statement under plan_cache_mode on a
+// fresh connection. args are SQL literals.
 func explainPrepared(t *testing.T, mode, sql, args string) string {
 	t.Helper()
 	ctx := ctxT(t)
@@ -145,9 +142,8 @@ func explainPrepared(t *testing.T, mode, sql, args string) string {
 	return strings.Join(lines, "\n")
 }
 
-// leasedUnderStaleStatistics fills jobs with 20,000 idle rows, analyzes them
-// while nothing is leased, then leases 128: the statistics H3a found the
-// bench running under, which call jobs_reap_idx empty.
+// leasedUnderStaleStatistics analyzes 20,000 rows while nothing is leased,
+// then leases 128, so the statistics call jobs_reap_idx empty.
 func leasedUnderStaleStatistics(t *testing.T) []store.Job {
 	t.Helper()
 	ctx := ctxT(t)
@@ -155,8 +151,7 @@ func leasedUnderStaleStatistics(t *testing.T) []store.Job {
 	_, err := pool.Exec(ctx, `insert into jobs (queue, payload, state, run_at)
 		select 'q', '{}', 'available', now() from generate_series(1, 20000)`)
 	require.NoError(t, err)
-	// VACUUM refuses to run in a transaction block; the simple protocol sends
-	// it bare.
+	// VACUUM can't run in a transaction block; the simple protocol sends it bare.
 	_, err = pool.Exec(ctx, "vacuum analyze jobs", pgx.QueryExecModeSimpleProtocol)
 	require.NoError(t, err)
 	leased, err := s.Lease(ctx, []string{"q"}, 128, time.Minute, "w")
@@ -165,9 +160,7 @@ func leasedUnderStaleStatistics(t *testing.T) []store.Job {
 	return leased
 }
 
-// TestPerJobUpdatesUseThePrimaryKeyUnderStaleStatistics: statistics gathered
-// while nothing was leased say jobs_reap_idx is empty. A plan that believes
-// them finds one id by walking every leased row (docs/scaling.md H3a).
+// A plan trusting stale statistics would walk every leased row via jobs_reap_idx.
 func TestPerJobUpdatesUseThePrimaryKeyUnderStaleStatistics(t *testing.T) {
 	leased := leasedUnderStaleStatistics(t)
 	id, lease := leased[0].ID, *leased[0].LeaseID
@@ -186,12 +179,8 @@ func TestPerJobUpdatesUseThePrimaryKeyUnderStaleStatistics(t *testing.T) {
 	}
 }
 
-// TestBatchConfirmationsUseThePrimaryKeyUnderStaleStatistics: the batch
-// statements under the statistics that misled the one-row ones (H3a), at
-// each batch size the broker sends, planned both ways with the planner's
-// normal settings. The CTE's lookup and the UPDATE's join back to jobs must
-// both go through jobs_pkey. A sequential scan or jobs_reap_idx anywhere is
-// the H3a mistake in batch form.
+// The same check for the batch statements: the CTE lookup and the UPDATE join
+// must both use jobs_pkey.
 func TestBatchConfirmationsUseThePrimaryKeyUnderStaleStatistics(t *testing.T) {
 	leased := leasedUnderStaleStatistics(t)
 	for _, n := range []int{1, 16, 64} {

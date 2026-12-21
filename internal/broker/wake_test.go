@@ -58,10 +58,8 @@ func TestWakeSignalsOnlyTheStreamsThatServeTheQueue(t *testing.T) {
 	require.False(t, signalled(b))
 }
 
-// idleStream opens a lease stream on queue q against a broker whose poll
-// interval is an hour, so anything it delivers within the test came from a
-// wakeup. The store's first lease finds nothing; once ready is set, it finds
-// one job.
+// idleStream opens a lease stream with an hour-long poll, so any delivery
+// came from a wakeup. Leases find a job only once ready is set.
 func idleStream(t *testing.T, st *fakeStore, ready *atomic.Bool) (hopperv1.HopperServiceClient, <-chan *hopperv1.Job, *atomic.Int64) {
 	t.Helper()
 	var leases atomic.Int64
@@ -122,8 +120,7 @@ func TestAnEnqueueWakesAnIdleStream(t *testing.T) {
 	}
 }
 
-// A delayed job is not leasable until the promoter moves it, and a
-// deduplicated call added nothing, so neither wakes a stream.
+// Neither a delayed job nor a deduplicated enqueue wakes a stream.
 func TestNoWakeupForADelayedOrDuplicateJob(t *testing.T) {
 	t.Parallel()
 	var ready atomic.Bool
@@ -145,8 +142,7 @@ func TestNoWakeupForADelayedOrDuplicateJob(t *testing.T) {
 	require.Equal(t, int64(1), leases.Load(), "the stream leased again without a wakeup")
 }
 
-// While one announcement is in flight, everything enqueued meanwhile is sent
-// as one more, not one per job.
+// Announcements queued while one is in flight go out as one more call.
 func TestAnnouncementsCoalesceWhileOneIsInFlight(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -211,12 +207,12 @@ func TestTheListenerWakesStreamsAndReconnects(t *testing.T) {
 	svc := NewService(&fakeStore{}, Config{Wakeups: wakes})
 	ch := make(chan struct{}, 1)
 	svc.wakes.subscribe(ch, []string{"q"})
-	require.True(t, svc.wakes.park(ch, svc.wakes.generation())) // idle, as a stream waiting for work is
+	require.True(t, svc.wakes.park(ch, svc.wakes.generation()))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- svc.RunWakeups(ctx) }()
 
-	for i := range 2 { // once for the first session's "", once for the second's "q"
+	for i := range 2 { // "" from the first session, "q" from the second
 		select {
 		case <-ch:
 		case <-time.After(3 * time.Second):
@@ -240,14 +236,14 @@ func TestRunWakeupsWithoutAStoreWaitsForItsContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-// Local-only services have no announcer to drain pending queues, so enqueue
-// must wake their streams without retaining queue names for their lifetime.
+// Without an announcer, enqueues still wake local streams but leave nothing
+// pending.
 func TestLocalWakeupsDoNotRetainAnnouncementsWithoutAStore(t *testing.T) {
 	t.Parallel()
 	svc := NewService(&fakeStore{}, Config{})
 	ch := make(chan struct{}, 1)
 	defer svc.wakes.subscribe(ch, []string{"q"})()
-	require.True(t, svc.wakes.park(ch, svc.wakes.generation())) // idle, as a stream waiting for work is
+	require.True(t, svc.wakes.park(ch, svc.wakes.generation()))
 
 	svc.announceIfLeasable(sampleJob("q"), true)
 	require.True(t, signalled(ch), "local streams still wake without a notification store")
@@ -255,10 +251,7 @@ func TestLocalWakeupsDoNotRetainAnnouncementsWithoutAStore(t *testing.T) {
 	require.False(t, signalled(svc.wakes.kick), "there is no announcer to kick")
 }
 
-// One enqueue adds one job, so it should cost one idle stream a lease, not
-// every idle stream on the queue: the others would lease, find nothing, and
-// park again. The measured cost of waking them all was about seven leases per
-// job, most of them empty, on a broker with four streams.
+// One enqueue costs one idle stream a lease, not every idle stream.
 func TestAnEnqueueWakesOneIdleStreamNotEveryOne(t *testing.T) {
 	t.Parallel()
 	const streams = 4
@@ -322,8 +315,7 @@ func subscribeAll(w *wakeups, n int, queues ...string) []chan struct{} {
 	return chans
 }
 
-// A wake picks one parked stream and takes it out of the pool, so a burst of
-// enqueues spreads across the idle streams instead of landing on one.
+// Each wake unparks a different stream, so a burst spreads across them.
 func TestWakeChoosesOneParkedStreamPerCall(t *testing.T) {
 	t.Parallel()
 	w := newWakeups()
@@ -347,10 +339,8 @@ func TestWakeChoosesOneParkedStreamPerCall(t *testing.T) {
 	require.Empty(t, signalledSet(chans), "and a wake nobody can take signals nobody")
 }
 
-// A stream that has not parked may be between an empty lease and its wait. A
-// wake it cannot see must not be lost: the stream reads the registry's count
-// before it leases, an unserved wake moves the count, and it will not park on
-// a count that moved.
+// An unserved wake moves the generation, so a stream whose lease began
+// before it cannot park and must lease again.
 func TestAnUnservedWakeStopsStreamsAboutToPark(t *testing.T) {
 	t.Parallel()
 	w := newWakeups()
@@ -372,7 +362,7 @@ func TestAnUnservedWakeStopsStreamsAboutToPark(t *testing.T) {
 	}
 }
 
-// A wake a parked stream took has no debt: busy streams need not lease again.
+// A served wake does not make busy streams lease again.
 func TestAServedWakeLeavesNothingForBusyStreamsToChase(t *testing.T) {
 	t.Parallel()
 	w := newWakeups()
@@ -413,9 +403,8 @@ func TestParkingAnUnsubscribedStreamDoesNothing(t *testing.T) {
 	require.False(t, signalled(ch))
 }
 
-// The listener sends the empty queue when it reconnects, because announcements
-// made while it was down are lost. Every stream must hear it, parked or not,
-// and the ones that are mid-lease must lease again.
+// The empty queue (sent on listener reconnect) wakes every stream, parked or
+// not, and makes mid-lease streams lease again.
 func TestTheEmptyQueueStillWakesEveryStream(t *testing.T) {
 	t.Parallel()
 	w := newWakeups()
@@ -428,8 +417,7 @@ func TestTheEmptyQueueStillWakesEveryStream(t *testing.T) {
 	require.False(t, w.park(chans[1], before))
 }
 
-// settled waits until n has not changed for a while and returns it, so a test
-// can count the leases a stream issues once it has gone quiet.
+// settled waits until n stops changing and returns it.
 func settled(t *testing.T, n *atomic.Int64) int64 {
 	t.Helper()
 	last, stableSince := n.Load(), time.Now()
@@ -444,8 +432,8 @@ func settled(t *testing.T, n *atomic.Int64) int64 {
 	return 0
 }
 
-// jobStream opens one stream with credit 16 on a broker that never polls, and
-// returns a way to enqueue one job. The store counts every lease.
+// jobStream opens one stream with credit 16 on a broker that never polls. The
+// store counts every lease.
 func jobStream(t *testing.T) (client hopperv1.HopperServiceClient, stream hopperv1.HopperService_LeaseJobsClient, leases *atomic.Int64) {
 	t.Helper()
 	leases = new(atomic.Int64)
@@ -472,8 +460,7 @@ func jobStream(t *testing.T) (client hopperv1.HopperServiceClient, stream hopper
 	return client, stream, leases
 }
 
-// A lease that returned fewer jobs than it asked for drained the queue, so the
-// stream waits for the next wakeup instead of leasing again to hear "nothing".
+// A short batch means the queue is drained, so the stream waits for a wakeup.
 func TestAShortBatchDoesNotLeaseAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	client, stream, leases := jobStream(t)
@@ -486,8 +473,8 @@ func TestAShortBatchDoesNotLeaseAgainAtOnce(t *testing.T) {
 	require.Equal(t, int64(2), settled(t, leases), "one lease for the empty start, one for the job, none after")
 }
 
-// Returned credit changes nothing for a stream that found the queue empty and
-// still has credit: it has no more work to take than before.
+// Returned credit does not trigger a lease on an idle stream that still has
+// credit.
 func TestReturnedCreditDoesNotWakeAStreamThatStillHasCredit(t *testing.T) {
 	t.Parallel()
 	client, stream, leases := jobStream(t)
@@ -503,10 +490,8 @@ func TestReturnedCreditDoesNotWakeAStreamThatStillHasCredit(t *testing.T) {
 		"a credit message must not cost a lease while the stream still has credit")
 }
 
-// A lease that began before an enqueue can return empty after it, from a
-// snapshot that predates the commit. The enqueue's wake found no parked
-// stream, so the stream itself has to notice and lease again; with an
-// hour-long poll there is nothing else to save the job.
+// A lease whose snapshot predates an enqueue returns empty; the stream must
+// still lease again rather than wait out its hour-long poll.
 func TestAnEnqueueDuringAnEmptyLeaseIsNotMissed(t *testing.T) {
 	t.Parallel()
 	var leases, available atomic.Int64
@@ -556,10 +541,7 @@ func TestAnEnqueueDuringAnEmptyLeaseIsNotMissed(t *testing.T) {
 	}
 }
 
-// A job a local idle stream took needs no announcement: that stream leases it
-// now, and telling the other brokers (and this one, which hears its own
-// announcements) would only wake more streams to find it gone. The other
-// brokers are told when no stream here could take it.
+// Only an enqueue no local idle stream took is announced to other brokers.
 func TestOnlyAnEnqueueNoLocalStreamTookIsAnnounced(t *testing.T) {
 	t.Parallel()
 	var announced atomic.Int64
@@ -589,9 +571,8 @@ func TestOnlyAnEnqueueNoLocalStreamTookIsAnnounced(t *testing.T) {
 		"with no idle stream left here, the other brokers are told")
 }
 
-// A reconnect after a failure is logged at info, with how long the listener
-// was down, so an operator, and the failover proof, can see the brokers came
-// back. The first connect is not a reconnect.
+// A reconnect after a failure is logged at info with its downtime; the first
+// connect is not a reconnect.
 func TestTheListenerLogsItsReconnectAtInfo(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -621,7 +602,7 @@ func TestTheListenerLogsItsReconnectAtInfo(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 
-	lines := decodeJSONLogs(t, buf) // RunWakeups has returned: nothing writes buf now
+	lines := decodeJSONLogs(t, buf) // safe: RunWakeups has returned
 	require.Len(t, logMessages(lines, "wakeup listener stopped; lease streams poll until it reconnects"), 1)
 	reconnected := logMessages(lines, "wakeup listener reconnected")
 	require.Len(t, reconnected, 1, "only the connect after a failure is a reconnect")

@@ -10,13 +10,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// GetJob reads one row by primary key.
-//
-// Like ListDead, GetJob is a plain read. It makes no transition and supplies
-// no concurrency guard for a subsequent mutation. That distinction is worth
-// keeping: the moment a caller reads a row here and then writes based on what
-// it saw, the guard is gone and two callers can both act on the same stale
-// state.
+// GetJob reads one row by primary key. It is a plain read: don't base a write
+// on what it returns, since nothing guards that row against concurrent change.
 func (s *Store) GetJob(ctx context.Context, id uuid.UUID) (store.Job, error) {
 	rows, err := s.pool.Query(ctx,
 		`select `+jobColumns+` from jobs where id = $1`, id)

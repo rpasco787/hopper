@@ -15,14 +15,10 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// Defaults for the knobs a request may leave unset. cmd/broker overrides them
-// from flags; they live here so that a Service built in a test is usable
-// without configuring anything.
+// Defaults for unset knobs; cmd/broker overrides them from flags.
 const (
 	// DefaultConfirmBatch and DefaultConfirmFlights size the confirmation
-	// batchers (docs/design/confirmation-batching.md). H2 measured that
-	// batching at 64 with two flights qualifies under the decision rule
-	// (docs/scaling.md); 1 disables batching.
+	// batchers (docs/design/confirmation-batching.md).
 	DefaultConfirmBatch   = 64
 	DefaultConfirmFlights = 2
 
@@ -33,14 +29,12 @@ const (
 	DefaultListLimit     = 100
 	MaxListLimit         = 1000
 
-	// DefaultLeaseStreamMaxAge and DefaultMaxConnectionAge are cmd/broker's
-	// defaults. A Service built with zero values never ages anything out.
+	// cmd/broker's defaults; a Service built with zero values never ages out.
 	DefaultLeaseStreamMaxAge = 5 * time.Minute
 	DefaultMaxConnectionAge  = 5 * time.Minute
 )
 
-// Gauge is the part of a Prometheus gauge the service uses. It is an
-// interface so this package needs no metrics dependency and a test can count.
+// Gauge is the part of a Prometheus gauge the service uses.
 type Gauge interface {
 	Inc()
 	Dec()
@@ -55,83 +49,54 @@ func (nopGauge) Dec() {}
 type Config struct {
 	// LeaseDuration is used when a stream or heartbeat does not ask for one.
 	LeaseDuration time.Duration
-	// MaxLeaseBatch caps rows per database call. It does not cap all buffered
-	// or unacknowledged deliveries across a stream (docs/semantics.md §11).
+	// MaxLeaseBatch caps rows per database call, not deliveries outstanding.
 	MaxLeaseBatch int
-	// PollInterval is how long a lease stream waits after finding the queue
-	// empty, unless a wakeup ends the wait first. It is the fallback for a
-	// lost wakeup and the only path for jobs that become available without an
-	// Enqueue: promoted delays and retries, and redrives (docs/semantics.md §9).
+	// PollInterval is how long an idle lease stream waits unless woken; it
+	// covers lost wakeups and jobs that appear without an Enqueue (delays, retries).
 	PollInterval time.Duration
 	// LeaseStreamMaxAge ends each lease stream with UNAVAILABLE after about
-	// this long (±10%), at a point where every row it leased has been sent.
-	// The worker reopens it and round robin places the new stream, which is
-	// what spreads streams back out after a broker restart. Zero never ends a
-	// stream for age.
+	// this long (±10%), once its leased rows are sent. Zero disables.
 	LeaseStreamMaxAge time.Duration
-	// MaxConnectionAge sends GOAWAY on each client connection after about
-	// this long (gRPC adds ±10%), so clients reconnect, re-resolve the broker
-	// name and find brokers added since they connected. Grace is unlimited:
-	// a lease stream on the old connection runs until it ends itself, at
-	// LeaseStreamMaxAge or a drain. Zero never closes a connection for age.
+	// MaxConnectionAge sends GOAWAY after about this long (±10%) so clients
+	// re-resolve. Grace is unlimited: lease streams end themselves. Zero disables.
 	MaxConnectionAge time.Duration
-	// ConfirmBatch caps how many Acks, or how many Heartbeats, one statement
-	// applies. 1 applies each on its own; zero takes DefaultConfirmBatch, which
-	// is 64. Batching needs a store that implements
-	// store.BatchConfirmer; NewService warns and confirms one call at a time
-	// with any other.
+	// ConfirmBatch caps Acks or Heartbeats per statement; 1 disables
+	// batching. Batching needs a store.BatchConfirmer; NewService warns
+	// otherwise.
 	ConfirmBatch int
 	// ConfirmFlights is how many confirmation statements of each kind run at
-	// once. Zero takes DefaultConfirmFlights.
+	// once.
 	ConfirmFlights int
 
 	// Wakeups carries this broker's enqueue announcements to the others. Nil
-	// keeps them within this broker; RunWakeups does the rest.
+	// keeps them within this broker.
 	Wakeups store.Announcer
-	// Listeners deliver the other brokers' announcements, each on its own
-	// session: one per shard for a sharded store. Nil listens on Wakeups when
-	// it is also a store.Listener.
+	// Listeners deliver other brokers' announcements, one per shard. Nil uses
+	// Wakeups if it is also a store.Listener.
 	Listeners []store.Listener
 	Logger    *slog.Logger
-	// LeaseStreams counts lease streams from accepted subscription to end.
-	// Nil counts nothing.
+	// LeaseStreams counts open lease streams. Nil counts nothing.
 	LeaseStreams Gauge
 }
 
 // Service implements hopperv1.HopperServiceServer over a store.Store.
-//
-// It embeds the generated Unimplemented struct, which is what makes adding an
-// RPC to the proto a compile-time no-op here rather than a build break: the
-// new method answers Unimplemented until someone writes it. That is also why
-// GetJob and ListJobs can be added in a later task without the service failing
-// to build in this one.
 type Service struct {
 	hopperv1.UnimplementedHopperServiceServer
 
 	store store.Store
 	cfg   Config
 
-	// shutdown is closed when the process is draining. Lease streams select on
-	// it and return Unavailable. Without it grpc.Server.GracefulStop would
-	// block forever: it waits for in-flight RPCs, and a lease stream has no
-	// reason of its own to end.
+	// shutdown is closed on drain; lease streams return Unavailable on it.
 	shutdown  chan struct{}
 	drainOnce sync.Once
 
-	// auxActive counts handlers of auxiliary streams (health Watch, reflection)
-	// that drainStreams has started and that have not yet returned. Those
-	// handlers are abandoned, not joined, when a drain ends their RPC, so this
-	// is how a test proves they exit once gRPC cancels their context.
+	// auxActive counts auxiliary stream handlers (health Watch, reflection).
 	auxActive atomic.Int32
 
-	// wakes ends idle lease streams' waits when their queues get work.
 	wakes *wakeups
-	// router names each job's shard when the store has more than one; nil
-	// otherwise.
+	// router is nil unless the store has more than one shard.
 	router store.ShardRouter
-	// acks and extends batch confirmations, one batcher per shard, so a shard
-	// that has stopped answering holds no other shard's confirmations; nil
-	// confirms one call at a time.
+	// acks and extends hold one batcher per shard; nil confirms one call at a time.
 	acks    []*batcher[store.LeaseRef]
 	extends []*batcher[store.Extension]
 }
@@ -172,8 +137,7 @@ func NewService(st store.Store, cfg Config) *Service {
 			}
 			cfg.Logger.Info("confirmation batching on", "batch", cfg.ConfirmBatch, "flights", cfg.ConfirmFlights, "shards", shards)
 		} else {
-			// A wrapper that embeds store.Store hides BatchConfirmer; say so
-			// rather than quietly confirming one call at a time.
+			// A wrapper that embeds store.Store hides BatchConfirmer.
 			cfg.Logger.Warn("confirmation batching off: the store cannot batch, so each Ack and Heartbeat is its own statement",
 				"confirm_batch", cfg.ConfirmBatch, "store", fmt.Sprintf("%T", st))
 		}
@@ -181,17 +145,12 @@ func NewService(st store.Store, cfg Config) *Service {
 	return svc
 }
 
-// Drain tells every lease stream to finish. It is safe to call more than once,
-// which matters because a signal handler and a deferred cleanup may both call
-// it on the way out.
+// Drain tells every lease stream to finish. It is safe to call more than once.
 func (s *Service) Drain() {
 	s.drainOnce.Do(func() { close(s.shutdown) })
 }
 
-// fail logs err with its real detail and returns the client-safe status. Every
-// handler funnels its store errors through this, so "the client sees Internal"
-// and "the operator sees the pgx error" are the same line of code and cannot
-// drift apart.
+// fail logs err in full and returns the client-safe status.
 func (s *Service) fail(ctx context.Context, op string, err error, attrs ...any) error {
 	out := toStatus(err)
 	switch status.Code(out) {
@@ -199,8 +158,7 @@ func (s *Service) fail(ctx context.Context, op string, err error, attrs ...any) 
 		s.cfg.Logger.ErrorContext(ctx, "rpc failed",
 			append([]any{"rpc", op, "err", err}, attrs...)...)
 	case codes.Unavailable:
-		// Warn, not debug: an operator needs to see a database outage, and
-		// the driver's error says which kind.
+		// Warn, not debug: operators need to see a database outage.
 		s.cfg.Logger.WarnContext(ctx, "rpc unavailable",
 			append([]any{"rpc", op, "err", err}, attrs...)...)
 	default:

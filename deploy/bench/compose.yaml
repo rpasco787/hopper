@@ -1,23 +1,16 @@
-# The benchmark stack (scripts/bench.sh), merged over
-# docker-compose.yml as project hopper-bench:
-#
-#   docker compose -p hopper-bench -f docker-compose.yml -f deploy/bench/compose.yaml ...
-#
-# scripts/bench.sh builds and tags every image and sets every variable below;
-# nothing is pulled. loadgen runs inside the Compose network, so the host's
-# port forwarding is in no measured path. Only the brokers' metrics and
-# profiling ports are published, on loopback ports no other stack uses.
+# The benchmark stack, merged over docker-compose.yml as project hopper-bench by
+# scripts/bench.sh, which builds every image and sets every variable below.
+# loadgen runs inside the Compose network, so host port forwarding is in no
+# measured path.
 services:
   postgres:
-    # pg_stat_statements attributes database time to statements.
     # synchronous_commit stays on: "off" is a diagnostic, never a result.
     command: &bench-postgres-command
       ["postgres", "-c", "shared_preload_libraries=pg_stat_statements",
        "-c", "synchronous_commit=${HOPPER_BENCH_SYNC_COMMIT:-on}"]
 
-  # Shard 1, started only by SHARDS=2 (scripts/bench.sh, which also gives the
-  # brokers both DSNs). It is configured as docker-compose.yml configures
-  # postgres, with the same command, so the two shards differ only in data.
+  # Shard 1, started only by SHARDS=2. Configured like the base postgres so the
+  # two shards differ only in data.
   postgres-1:
     image: postgres:16-alpine
     environment:
@@ -40,8 +33,7 @@ services:
     environment: &bench-broker-env
       HOPPER_SCHEDULER: "false"
       HOPPER_DEBUG_LISTEN: 0.0.0.0:6060
-    # Knobs a run sets, such as HOPPER_DB_MAX_CONNS; empty unless asked for,
-    # so a binary keeps its own default.
+    # Per-run knobs; empty unless asked for, so a binary keeps its defaults.
     env_file: ["${HOPPER_BENCH_BROKER_ENV:?set by scripts/bench.sh}"]
 
   broker-standby:
@@ -53,19 +45,14 @@ services:
     environment: *bench-broker-env
     env_file: ["${HOPPER_BENCH_BROKER_ENV:?set by scripts/bench.sh}"]
 
-  # Workers on `worker` dial `broker` (explicitly, since the base file's
-  # workers dial the shared `brokers` name); those on `worker-b` dial
-  # `broker-standby`, so a two- or four-broker run splits the load deterministically,
-  # one worker service per broker.
-  # Workers log at warn by default: their info lines are per job, and the
-  # benchmark measures the queue, not the logging pipeline.
+  # One worker service per broker, so multi-broker runs split load
+  # deterministically. Warn logging: info lines are per job.
   worker:
     image: hopper-bench/worker:${HOPPER_BENCH_TAG:?set by scripts/bench.sh}
     pull_policy: never
     environment: &bench-worker-env
-      # Pinned, not brokers:9090: a two-broker run splits workers evenly
-      # by service, and round robin's random placement would not.
-      # worker-b overrides it.
+      # Pinned, not brokers:9090: round robin's random placement would not
+      # split workers evenly.
       HOPPER_BROKER: broker:9090
       HOPPER_CONCURRENCY: "${HOPPER_BENCH_CONCURRENCY:-16}"
       HOPPER_LOG_LEVEL: "${HOPPER_BENCH_WORKER_LOG_LEVEL:-warn}"
@@ -81,10 +68,8 @@ services:
       HOPPER_METRICS_LISTEN: 0.0.0.0:9092
     stop_grace_period: 60s
 
-  # broker-3 and broker-4 exist only here, for BROKERS=4. YAML anchors don't
-  # reach across Compose files, so they repeat x-broker's settings from
-  # docker-compose.yml; keep the two in step. They need no network alias:
-  # benchmark workers are pinned to one broker each.
+  # For BROKERS=4. Anchors don't reach across Compose files, so these repeat
+  # x-broker's settings from docker-compose.yml; keep the two in step.
   broker-3:
     image: hopper-bench/broker:${HOPPER_BENCH_TAG:?set by scripts/bench.sh}
     pull_policy: never
@@ -118,7 +103,6 @@ services:
     env_file: ["${HOPPER_BENCH_BROKER_ENV:?set by scripts/bench.sh}"]
     stop_grace_period: 40s
 
-  # Workers on worker-c and worker-d dial broker-3 and broker-4.
   worker-c:
     image: hopper-bench/worker:${HOPPER_BENCH_TAG:?set by scripts/bench.sh}
     pull_policy: never

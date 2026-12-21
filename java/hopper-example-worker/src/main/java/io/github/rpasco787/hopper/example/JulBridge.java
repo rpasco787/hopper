@@ -9,9 +9,9 @@ import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
 
 /**
- * Routes java.util.logging, which grpc-java logs through, into the JSON log. The JVM's default
- * root handler prints plain text to stderr, and docker logs merges stderr into the stream
- * test/accounting reads, where a non-JSON line fails the run (plan §6).
+ * Routes java.util.logging (used by grpc-java) into the JSON log. JUL's default handler prints
+ * plain text to stderr, which docker logs merges into the stream test/accounting reads, where a
+ * non-JSON line fails the run.
  */
 final class JulBridge {
     private JulBridge() {}

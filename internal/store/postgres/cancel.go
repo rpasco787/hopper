@@ -11,23 +11,11 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// Cancel is the transition table in docs/semantics.md §10.
+// Cancel cancels a non-terminal job (docs/semantics.md §10); a job already
+// terminal is left alone and reported via TerminalStateError.
 //
-// One guarded UPDATE, like Ack: the WHERE names the three non-terminal states
-// and the SET is the swap, so a job that reached a terminal state first is
-// left alone and we report which state that was.
-//
-// This deliberately does not go through classifyMiss. That function answers
-// "what happened to my lease?" and is keyed on lease_id; Cancel has no lease.
-// It is a client-side operation — whoever enqueued a job may cancel it, and no
-// token is required — so its miss has a different vocabulary: not found, or
-// already terminal.
-//
-// lease_id, leased_by and lease_expires are left exactly as they are. That is
-// what lets the holding worker's next Ack, Nack or Heartbeat land on
-// classifyMiss and come back ErrCancelled rather than ErrLeaseLost, which is
-// the difference between "stop, this was called off" and "stop, someone else
-// has it now".
+// Not classifyMiss (keyed on lease_id). Lease columns stay intact so the
+// holding worker gets ErrCancelled rather than ErrLeaseLost.
 func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (store.Job, error) {
 	rows, err := s.pool.Query(ctx, `
 		update jobs
@@ -51,11 +39,7 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (store.Job, error) {
 		return store.Job{}, err
 	}
 	if state == store.StateCancelled {
-		// The broker answers a retried Cancel that finds its job cancelled as
-		// success (already_cancelled), so this answer is a promise too. Read
-		// the row again under the lock that makes it wait for a standby, as
-		// classifyMiss does, and answer from that (docs/semantics.md §11
-		// item 7).
+		// Already-cancelled is success; re-read under the standby-waiting lock (§11 item 7).
 		if state, err = s.cancelState(ctx, cancelStateLockedSQL, id); err != nil {
 			return store.Job{}, err
 		}
@@ -66,15 +50,12 @@ func (s *Store) Cancel(ctx context.Context, id uuid.UUID) (store.Job, error) {
 	return store.Job{}, &store.TerminalStateError{State: state}
 }
 
-// cancelStateSQL reads the state of a job Cancel's UPDATE missed.
-// cancelStateLockedSQL reads it under the lock that makes an
-// already-cancelled answer wait for a standby.
+// cancelStateLockedSQL's lock makes an already-cancelled answer wait for a standby.
 var (
 	cancelStateSQL       = `select state from jobs where id = $1`
 	cancelStateLockedSQL = cancelStateSQL + ` for key share`
 )
 
-// cancelState runs one of Cancel's classifying reads.
 func (s *Store) cancelState(ctx context.Context, sql string, id uuid.UUID) (store.State, error) {
 	var state store.State
 	err := s.pool.QueryRow(ctx, sql, id).Scan(&state)

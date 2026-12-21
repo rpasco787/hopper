@@ -23,7 +23,7 @@ import (
 )
 
 func TestUnavailableClassifiesConnectionFailures(t *testing.T) {
-	// A real failed connection attempt: nothing listens on port 1.
+	// Nothing listens on port 1.
 	_, connectErr := pgconn.Connect(context.Background(), "postgres://hopper@127.0.0.1:1/hopper?connect_timeout=2")
 	require.Error(t, connectErr)
 	cfg, err := pgconn.ParseConfig(dsn)
@@ -76,9 +76,8 @@ func TestUnavailableClassifiesConnectionFailures(t *testing.T) {
 	}
 }
 
-// Every error the store returns from a database call must go through wrap,
-// which is what marks unavailability. A direct fmt.Errorf("store: …: %w")
-// would report an outage as INTERNAL, and the SDK would give the delivery up.
+// Database errors must go through wrap, which marks unavailability; a direct
+// fmt.Errorf would report an outage as INTERNAL and the SDK would give up.
 func TestEveryStoreErrorGoesThroughWrap(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
@@ -97,9 +96,8 @@ func TestEveryStoreErrorGoesThroughWrap(t *testing.T) {
 	}
 }
 
-// A connection PostgreSQL terminated under the store, as a restart does, is
-// unavailability: the call did not take effect, and once the pool has
-// replaced the connection a retry succeeds.
+// A connection terminated under the store is unavailability: no effect, and a
+// retry succeeds.
 func TestADroppedConnectionIsUnavailable(t *testing.T) {
 	ctx := ctxT(t)
 	newStore(t) // truncates
@@ -118,8 +116,7 @@ func TestADroppedConnectionIsUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, leased, 1)
 
-	// Use the connection again well inside pgxpool's one-second idle ping, so
-	// the Ack meets the terminated session rather than a fresh one.
+	// Ack well inside pgxpool's one-second idle ping, so it meets the dead session.
 	var terminated bool
 	require.NoError(t, pool.QueryRow(ctx, `select pg_terminate_backend(pid, 5000) from pg_stat_activity
 	                                       where application_name = 'hopper-dropped'`).Scan(&terminated))
@@ -132,8 +129,7 @@ func TestADroppedConnectionIsUnavailable(t *testing.T) {
 	require.Equal(t, store.StateCompleted, readJob(t, job.ID).State)
 }
 
-// The database refusing a statement is not unavailability: retrying cannot
-// change the answer.
+// A refused statement is not unavailability: retrying cannot change the answer.
 func TestARejectedStatementIsNotUnavailable(t *testing.T) {
 	s := newStore(t)
 	_, _, err := s.Enqueue(ctxT(t), store.EnqueueParams{Queue: "q", Payload: []byte(`{"x":"\u0000"}`)})
@@ -141,9 +137,7 @@ func TestARejectedStatementIsNotUnavailable(t *testing.T) {
 	require.NotErrorIs(t, err, store.ErrUnavailable)
 }
 
-// TestAReadOnlyServerIsUnavailable stands in for a standby: every session's
-// transactions are read-only, as they are on a server in recovery. Writes are
-// refused as unavailable, and nothing takes effect.
+// On a read-only server (a standby), writes fail as unavailable.
 func TestAReadOnlyServerIsUnavailable(t *testing.T) {
 	ctx := ctxT(t)
 	writable := newStore(t) // truncates

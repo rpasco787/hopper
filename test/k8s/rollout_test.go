@@ -28,15 +28,13 @@ func TestRolloutRestartDuplicatesNothing(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	deployment := "deployment/" + c.release + "-worker"
 	selector := "app.kubernetes.io/instance=" + c.release + ",app.kubernetes.io/component=worker"
-	// pods lists the worker pods not being deleted. rollout status can return
-	// while a previous run's replaced pods are still terminating.
+	// livePods: rollout status can return while old pods still terminate.
 	pods := func() []string {
 		return c.livePods(selector)
 	}
 	bg := context.Background()
 
-	// A fixed worker count: an autoscaler would resize the workers under the
-	// proof and replace pods the rollout did not.
+	// An autoscaler would replace pods the rollout did not.
 	scaled := c.run("get", "hpa", "-o", `jsonpath={range .items[*]}{.spec.scaleTargetRef.name}{"\n"}{end}`)
 	require.NotContains(t, strings.Fields(scaled), c.release+"-worker",
 		"autoscaling is on; this proof needs a fixed count: scripts/kind-up.sh --set worker.replicas=%d --force-conflicts", workers)
@@ -50,7 +48,7 @@ func TestRolloutRestartDuplicatesNothing(t *testing.T) {
 	cp := startCapture(c, selector, dir)
 	t.Cleanup(func() { _ = cp.stop() })
 	// Every old pod must be streaming before any work exists, or the proof
-	// could miss what it did. An attach replays the log from the start.
+	// could miss what it did.
 	require.Eventually(t, func() bool { return cp.attached(oldPods) }, time.Minute, 200*time.Millisecond,
 		"the old workers' logs never attached")
 
@@ -87,9 +85,8 @@ func TestRolloutRestartDuplicatesNothing(t *testing.T) {
 	c.run("rollout", "restart", deployment)
 	c.run("rollout", "status", deployment, "--timeout=5m")
 
-	// An attempt lost to shutdown returns after a Nack's backoff or, if its
-	// delivery was never received, after the lease expires and the reaper
-	// takes it back.
+	// A lost attempt returns after a Nack's backoff, or after lease expiry if
+	// the delivery was never received.
 	require.Eventually(t, func() bool { _, done := counts(); return done == jobs }, 10*time.Minute, 2*time.Second)
 	require.NoError(t, cp.ended(oldPods, 3*time.Minute))
 	require.NoError(t, cp.stop(), "log capture")

@@ -5,16 +5,12 @@
 
 Prints "cpu_ms_per_1k peak_rss_mib threads startup_ms", with a dash for any it
 can't compute, or exits 1 with the reason the run can't count. It reads:
-- proc.txt: each worker process's /proc/<pid>/stat and status, as
-  scripts/bench.sh's proc_snapshot writes them. A drain's one snapshot, "end",
-  counts CPU since the process started; a steady run's "before" and "after"
-  count CPU between them. stat's utime and stime cover every thread.
-- workers.json: the workers' docker inspect, trimmed. Every worker must still
-  be running, never OOM-killed, and limited to the memory asked for.
-- brokers.log: the brokers' JSON lines. A worker's startup runs from its
-  container's start to the first "lease stream opened" a broker logged for its
-  id, <hostname>-<pid>: the broker's line is readiness
-  (docs/design/conformance.md, "The worker under test").
+- proc.txt: /proc stat and status per worker. A drain's "end" snapshot counts
+  CPU since process start; a steady run counts between "before" and "after".
+- workers.json: docker inspect. Every worker must still be running, never
+  OOM-killed, and limited to the memory asked for.
+- brokers.log: startup runs from container start to the first "lease stream
+  opened" a broker logged for the worker (docs/design/conformance.md).
 Peak memory (VmHWM) and threads are medians across the workers.
 """
 import json
@@ -56,8 +52,8 @@ def parse_proc(text):
         elif cur is None:
             continue
         elif line.startswith(pid + ' ('):
-            # The command name sits in parentheses and may hold spaces; utime
-            # and stime are the 12th and 13th fields after it (proc(5)).
+            # The command name may hold spaces; utime and stime are the 12th
+            # and 13th fields after its closing paren (proc(5)).
             rest = line[line.rindex(')') + 2:].split()
             cur['ticks'] = int(rest[11]) + int(rest[12])
         else:

@@ -104,7 +104,6 @@ class HopperClientTest {
                 "specs went out in the caller's order");
     }
 
-    /** Port of client_test.go:79 TestEnqueueBatchNamesTheBadItem. */
     @Test
     void enqueueBatchNamesTheNullItem() {
         NullPointerException e = assertThrows(NullPointerException.class,
@@ -161,7 +160,6 @@ class HopperClientTest {
         assertEquals(new JobResult(id, JobState.DEAD, false), client.getJob(id));
     }
 
-    /** Go's toResult (client.go:198-204): the broker's id is data we parse, so it can be wrong. */
     @Test
     void aMalformedIdFromTheBrokerIsAnError() {
         fake.onGetJob((request, ctx) -> GetJobResponse.newBuilder().setJob(job("nope")).build());
@@ -171,7 +169,7 @@ class HopperClientTest {
         assertEquals("hopper: broker returned a malformed id \"nope\"", e.getMessage());
     }
 
-    /** docs/semantics.md 395-399: a batch response over the message limit can follow committed writes. */
+    /** A batch response over the message limit can follow committed writes. */
     @Test
     void resourceExhaustedFromABatchSaysTheOutcomeIsUnknown() {
         fake.onEnqueueBatch((request, ctx) -> {
@@ -184,7 +182,6 @@ class HopperClientTest {
         assertTrue(e.outcomeUnknown());
     }
 
-    /** Decision D13: the client retries nothing. The caller decides, and only with an idempotency key. */
     @Test
     void unavailableIsNotRetried() {
         fake.onEnqueue((request, ctx) -> {

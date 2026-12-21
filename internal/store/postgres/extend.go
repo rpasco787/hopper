@@ -8,15 +8,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// ExtendLease is the heartbeat in docs/semantics.md §4: it moves lease_expires
-// forward only if the caller still holds the lease.
-//
-// Same shape as Ack: one guarded UPDATE, no transaction. If the row is no
-// longer (id, lease_id, leased) the UPDATE touches nothing and classifyMiss
-// names the reason. No "done" state is passed to classifyMiss because a
-// heartbeat has no idempotent-success case: if the row were still leased under
-// this lease_id the UPDATE would have hit. A miss always means the lease is
-// gone (or the job was cancelled), and the SDK must stop the handler.
+// ExtendLease is the heartbeat: it moves lease_expires forward only if the
+// caller still holds the lease. A miss never counts as done.
 func (s *Store) ExtendLease(ctx context.Context, id, leaseID uuid.UUID, dur time.Duration) error {
 	if dur <= 0 {
 		return errors.New("store: extend lease: duration must be positive")
@@ -31,19 +24,10 @@ func (s *Store) ExtendLease(ctx context.Context, id, leaseID uuid.UUID, dur time
 	return s.classifyMiss(ctx, id, leaseID)
 }
 
-// extendSQL is ExtendLease's statement: $1 job id, $2 lease id, $3 lease
-// duration. It is a variable so tests can EXPLAIN the statement ExtendLease runs.
-//
-// The state guard is
-//
-//	(state || '') = 'leased'
-//
-// not state = 'leased', on purpose. The plain form lets the planner prove
-// jobs_reap_idx's predicate and scan that index for the id. With statistics
-// from a moment when nothing was leased it believes the index empty, and the
-// scan then visits every leased row (docs/scaling.md H3a). The expression can
-// only be served by the primary key, and means the same thing: state is never
-// null.
+// extendSQL: $1 job id, $2 lease id, $3 duration. A variable so tests can
+// EXPLAIN it. The state guard is deliberately an expression, not a bare
+// comparison: it keeps the planner off jobs_reap_idx, which stale statistics
+// call empty.
 var extendSQL = `
 		update jobs
 		set lease_expires = now() + $3::interval, updated_at = now()

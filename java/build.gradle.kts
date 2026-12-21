@@ -23,8 +23,7 @@ subprojects {
             maxHeapSize = "512m"
             // Netty on JDK 24+ warns on stderr without these (plan §6).
             jvmArgs("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
-            // A stuck test fails with its name instead of hanging the build,
-            // like the Go fake's barrier.
+            // A stuck test fails by name instead of hanging the build.
             systemProperty("junit.jupiter.execution.timeout.default", "30 s")
             testLogging {
                 events("failed")
@@ -48,12 +47,9 @@ subprojects {
                     "Automatic-Module-Name" to "io.github.rpasco787.hopper." +
                         project.name.removePrefix("hopper-").replace('-', '.'),
                 )
-                // No other jar may add classes to these packages, so the
-                // package-private test seams stay private (Decision D18).
-                // hopper-proto is the exception: its own tests live in its
-                // packages and see its jars through the test fixtures, and a
-                // sealed package can't be defined from two code sources. It
-                // holds no seam D18 protects (Decision D35).
+                // Sealed keeps package-private test seams private (D18). Not
+                // hopper-proto: its tests share its packages via the test
+                // fixtures, and it has no such seam (D35).
                 if (project.name != "hopper-proto") {
                     attributes("Sealed" to "true")
                 }

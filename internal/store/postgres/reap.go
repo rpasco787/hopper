@@ -8,33 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// leaseExpiredError is what the reaper writes to last_error
-// (docs/semantics.md §3).
+// leaseExpiredError is what the reaper writes to last_error.
 const leaseExpiredError = "lease expired"
 
-// ReapExpiredLeases is the "Expiry" paragraph of docs/semantics.md §4. It
-// locks a batch of expired leases, applies the retry policy to each, and
-// commits.
+// ReapExpiredLeases is the "Expiry" paragraph of docs/semantics.md §4: lock a
+// batch of expired leases, apply the retry policy to each, commit.
 //
-// Why a transaction with SELECT ... FOR UPDATE SKIP LOCKED rather than one
-// UPDATE: the backoff depends on attempts and max_attempts per row, and it is
-// computed in Go so it shares store.RetryPolicy with Nack. SKIP LOCKED is not
-// needed for correctness here — if the reaper's SELECT blocked on a row Nack
-// is mid-transaction on, Postgres would re-evaluate the WHERE after Nack
-// commits (the same EvalPlanQual mechanism that makes Ack's UPDATE safe below)
-// and the row would simply no longer match state = 'leased', so it could never
-// be double-processed either way. SKIP LOCKED is here for liveness: without
-// it the reaper would block for the duration of every concurrent Nack
-// transaction on an overlapping row, which is unnecessary latency, not a
-// correctness fix.
-//
-// The other race, Ack versus reaper, needs no special handling. Ack's and
-// ExtendLease's UPDATEs block on our row lock, then re-evaluate their WHERE
-// after we commit, see state <> 'leased', update nothing and report
-// ErrLeaseLost — TestReapReschedulesExpiredLease asserts this for both.
-//
-// ORDER BY lease_expires matches jobs_reap_idx, so the oldest expiries go
-// first and the scan stops after limit rows.
+// A transaction rather than one UPDATE because backoff is computed in Go, shared
+// with Nack via store.RetryPolicy. SKIP LOCKED is for liveness, not
+// correctness: a blocked SELECT would re-check state = 'leased' after a
+// concurrent Nack commits (EvalPlanQual) and skip the row anyway. Ack and
+// ExtendLease racing us likewise block, re-check, and get ErrLeaseLost.
+// ORDER BY lease_expires matches jobs_reap_idx.
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil

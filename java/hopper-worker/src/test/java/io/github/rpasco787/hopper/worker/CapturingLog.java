@@ -12,10 +12,8 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * A test EventLog that records every line, with(...) fields included. Each value is stored as
- * JsonLinesLog renders it: a UUID, an Enum or any other object as its string, a Duration as
- * its Go text, a Throwable as its sanitized toString(), collections and arrays as lists, and
- * numbers, booleans and null as they are. So a test compares job_id with a proto's getId().
+ * A test EventLog that records every line, with(...) fields included. Values are stored as
+ * JsonLinesLog renders them, so a test compares job_id with a proto's getId().
  */
 final class CapturingLog implements EventLog {
     record Line(EventLog.Level level, String msg, Map<String, Object> fields) {}

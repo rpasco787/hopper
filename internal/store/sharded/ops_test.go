@@ -12,8 +12,6 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// One cursor is enough: IDs are one total order across shards, and each
-// shard's page holds every row of the global page that it owns.
 func TestListJobsPagesAcrossShardsInIDOrder(t *testing.T) {
 	s, pgs := newSharded(t)
 	fill(t, pgs, 30)

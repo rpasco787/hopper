@@ -11,10 +11,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// maxBatchSize bounds one EnqueueBatch. It is not a correctness limit — the
-// loop would work at any size — but an unbounded batch is an unbounded
-// transaction-less write loop holding a connection, and a client that wants
-// 100k jobs should send 100 requests so the broker can interleave other work.
+// maxBatchSize bounds one EnqueueBatch's write loop; not a correctness limit.
 const maxBatchSize = 1000
 
 func (s *Service) Enqueue(ctx context.Context, req *hopperv1.EnqueueRequest) (*hopperv1.EnqueueResponse, error) {
@@ -33,17 +30,12 @@ func (s *Service) Enqueue(ctx context.Context, req *hopperv1.EnqueueRequest) (*h
 	s.cfg.Logger.DebugContext(ctx, "job enqueued",
 		"job_id", job.ID.String(), "queue", job.Queue, "deduplicated", !inserted)
 	s.announceIfLeasable(job, inserted)
-	// inserted is inverted: the store reports what it did, the API reports the
-	// fact the caller acts on.
 	return &hopperv1.EnqueueResponse{Job: p, Deduplicated: !inserted}, nil
 }
 
-// EnqueueBatch reduces client RPC round trips, not database round trips.
-// Broker prevalidation failures write nothing. A database rejection, error,
-// or response-size failure can leave a committed prefix (or all jobs); over a
-// store that runs the batch itself (store.BatchEnqueuer, as a sharded store
-// is), any subset (docs/semantics.md §8).
-// Stable keys deduplicate retries only while the original rows still exist.
+// EnqueueBatch is not atomic: a validation failure writes nothing, but a later
+// failure can leave a committed prefix, or any subset over a
+// store.BatchEnqueuer (docs/semantics.md §8).
 func (s *Service) EnqueueBatch(ctx context.Context, req *hopperv1.EnqueueBatchRequest) (*hopperv1.EnqueueBatchResponse, error) {
 	specs := req.GetJobs()
 	switch {
@@ -72,8 +64,7 @@ func (s *Service) EnqueueBatch(ctx context.Context, req *hopperv1.EnqueueBatchRe
 	for i, p := range params {
 		job, inserted, err := s.store.Enqueue(ctx, p)
 		if err != nil {
-			// The items before this one are enqueued and stay enqueued. Say
-			// how far we got so the operator reading the log is not guessing.
+			// The items before this one stay enqueued; log how far we got.
 			s.cfg.Logger.ErrorContext(ctx, "enqueue batch failed part way",
 				"index", i, "enqueued", len(results), "of", len(params), "err", err)
 			return nil, s.fail(ctx, "EnqueueBatch", err)
@@ -90,10 +81,8 @@ func (s *Service) EnqueueBatch(ctx context.Context, req *hopperv1.EnqueueBatchRe
 	return &hopperv1.EnqueueBatchResponse{Results: results}, nil
 }
 
-// enqueueMany is EnqueueBatch over a store that runs a batch itself, as the
-// sharded store does with each shard's part at once. Items that committed
-// before a failure stay committed and are announced; they need not be a
-// prefix (docs/semantics.md §8).
+// enqueueMany is EnqueueBatch over a store.BatchEnqueuer; items committed
+// before a failure are still announced.
 func (s *Service) enqueueMany(ctx context.Context, be store.BatchEnqueuer, params []store.EnqueueParams) (*hopperv1.EnqueueBatchResponse, error) {
 	results, err := be.EnqueueMany(ctx, params)
 	done := 0
@@ -123,9 +112,7 @@ func (s *Service) enqueueMany(ctx context.Context, be store.BatchEnqueuer, param
 	return &hopperv1.EnqueueBatchResponse{Results: out}, nil
 }
 
-// announceIfLeasable wakes the streams that serve a job's queue when this call
-// made the job leasable. A delayed job is not leasable until the promoter
-// moves it, and a deduplicated call added nothing.
+// announceIfLeasable wakes the queue's streams if the job became leasable.
 func (s *Service) announceIfLeasable(job store.Job, inserted bool) {
 	if inserted && job.State == store.StateAvailable {
 		if s.cfg.Wakeups == nil {

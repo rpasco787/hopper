@@ -24,9 +24,8 @@ class BalanceTest {
     private static final Duration BARRIER = Harness.BARRIER;
 
     /**
-     * Resolves hoppertest:///brokers to both fakes, the way DNS resolves a headless Service or a
-     * shared Compose alias to every broker. A copy of hopper-proto's test-only PairResolver,
-     * which another module's tests can't reach.
+     * Resolves hoppertest:///brokers to both fakes, as DNS does for a headless Service. A copy of
+     * hopper-proto's test-only PairResolver, which this module's tests can't reach.
      */
     private static final class TwoBrokers extends NameResolverProvider {
         private final List<InetSocketAddress> addresses;
@@ -83,11 +82,7 @@ class BalanceTest {
         }
     }
 
-    /**
-     * Both fakes end every lease stream at once, as a broker does when a stream reaches its
-     * maximum age, so the worker keeps reopening it. Through round robin the reopened streams
-     * reach both brokers; under pick_first they would all go back to the first.
-     */
+    /** Reopened lease streams reach both brokers (round robin); under pick_first they'd all hit the first. */
     @Test
     void reconnectingStreamsSpreadAcrossBrokers() throws Exception {
         try (var a = FakeBroker.startOnLoopback(); var b = FakeBroker.startOnLoopback(); var spy = new Spy(false)) {
@@ -117,11 +112,8 @@ class BalanceTest {
     }
 
     /**
-     * A broker ends every lease stream at its maximum age, and a worker on a quiet queue delivers
-     * nothing in between. A stream that stayed up that long shows the broker is healthy, so
-     * reconnecting must not climb the backoff toward its 5 s cap; otherwise every routine age-out
-     * leaves an idle worker with no stream for seconds. On the system clock, with Go's
-     * tolerances: the lease script's lifetime is wall time.
+     * A stream that lived to its maximum age proves the broker healthy, so routine age-outs must
+     * not grow the reconnect backoff. System clock: the lease script's lifetime is wall time.
      */
     @Test
     void routineAgeOutsDoNotGrowTheReconnectDelay() throws Exception {

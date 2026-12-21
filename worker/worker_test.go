@@ -13,8 +13,8 @@ import (
 
 func noop(context.Context, Job) error { return nil }
 
-// cancelled returns a context that is already done, so a test that expects Run
-// to reject its configuration fails loudly instead of blocking in consume.
+// cancelled returns a done context, so a Run that wrongly accepts its config
+// doesn't block.
 func cancelled(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -39,7 +39,6 @@ func TestDefaultsApplyToZeroValuesOnly(t *testing.T) {
 	require.Equal(t, time.Minute, set.opts.LeaseDuration)
 	require.Equal(t, time.Second, set.opts.ShutdownTimeout)
 
-	// A negative is not a zero, so it is not defaulted away; Run rejects it.
 	neg := New("127.0.0.1:9090", Options{Concurrency: -1})
 	require.Equal(t, -1, neg.opts.Concurrency)
 }
@@ -70,7 +69,6 @@ func TestRunRejectsConfigurationBeforeDialing(t *testing.T) {
 		})
 	}
 
-	// The maximum itself is allowed; only above it is rejected.
 	w := New("a:1", Options{Concurrency: maxConcurrency})
 	w.Handle("q", noop)
 	require.NoError(t, w.validate())
@@ -180,9 +178,7 @@ func TestSanitizeError(t *testing.T) {
 	})
 
 	t.Run("cuts at a rune boundary", func(t *testing.T) {
-		// Two-byte runes make the cut point land mid-rune: the budget before
-		// the suffix is 4081 bytes, which is an odd number of bytes into a
-		// string built from 2-byte runes.
+		// The cut point (4081 bytes, odd) lands mid-rune in 2-byte runes.
 		got := sanitizeError(strings.Repeat("é", maxErrorBytes))
 		require.True(t, utf8.ValidString(got), "a cut inside a rune would be rejected by Postgres")
 		require.LessOrEqual(t, len(got), maxErrorBytes)
@@ -198,9 +194,8 @@ func TestSanitizeError(t *testing.T) {
 	})
 
 	t.Run("sanitizes before measuring", func(t *testing.T) {
-		// Invalid bytes become 3-byte replacement characters, so a string that
-		// was under the limit can cross it during sanitizing and must still
-		// come out valid and bounded.
+		// Invalid bytes become 3-byte replacement characters, so the string
+		// grows past the limit while sanitizing.
 		got := sanitizeError(strings.Repeat("\xff", maxErrorBytes-1))
 		require.True(t, utf8.ValidString(got))
 		require.LessOrEqual(t, len(got), maxErrorBytes)

@@ -1,9 +1,8 @@
 package io.github.rpasco787.hopper.worker;
 
 /**
- * The worker's structured log (Decision D10): a level, an exact message, and key-value fields.
- * The messages and fields test/accounting and the chaos suite read are {@link LogMessages}.
- * The SDK's default is {@link JsonLinesLog} on System.err at INFO.
+ * The worker's structured log: a level, a message from {@link LogMessages}, and key-value
+ * fields. The default is {@link JsonLinesLog} on System.err at INFO.
  */
 public interface EventLog {
     enum Level { DEBUG, INFO, WARN, ERROR }

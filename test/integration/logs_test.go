@@ -110,8 +110,8 @@ func TestJobLogsCarryIDsAndCorrelate(t *testing.T) {
 	brokerLines := decodeProcessLogs(t, brokerBuf.String())
 	workerLines := decodeProcessLogs(t, workerBuf.String())
 	all := append(append([]map[string]any(nil), brokerLines...), workerLines...)
-	// Decision 9's two scopes. RPC messages are classified by operation because
-	// the same message is intentionally used for both delivery- and job-scoped RPCs.
+	// RPC messages are classified by operation: the same message is used for
+	// both delivery- and job-scoped RPCs.
 	deliveryScoped := map[string]bool{
 		"job leased": true, "job acked": true, "job nacked": true,
 		"lease send failed": true, "job started": true, "handler finished": true,

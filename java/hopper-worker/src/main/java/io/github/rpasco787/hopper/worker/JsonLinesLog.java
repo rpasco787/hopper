@@ -10,11 +10,9 @@ import java.util.Arrays;
 import java.util.Collection;
 
 /**
- * The log contract's encoding: one JSON object per line, keys in the order time, level, msg,
- * then the {@link #with} fields in the order they were added, then the line's own fields.
- * time is RFC 3339 UTC from the wall clock, because accounting orders lines across processes
- * by it. Each line is written as UTF-8 bytes in one write and flushed, so concurrent lines
- * never interleave and the stream's charset can't mangle them.
+ * Writes the log contract's encoding: one JSON object per line, keys time, level, msg, then
+ * {@link #with} fields, then the line's own. Thread-safe: each line is one UTF-8 write. time is
+ * wall-clock UTC because accounting orders lines across processes by it.
  */
 public final class JsonLinesLog implements EventLog {
     private final PrintStream out;

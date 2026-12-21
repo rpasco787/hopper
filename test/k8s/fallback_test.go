@@ -26,9 +26,8 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 	bg := context.Background()
 	a.settle(t)
 
-	// The depth must become unknown because the brokers cannot sample, not
-	// because they went away: a crashed, restarted or replaced broker's series
-	// vanish too. The same pods must run, unrestarted, from start to end.
+	// The depth must go unknown because brokers cannot sample, not because they
+	// went away (their series would vanish too): same pods, unrestarted, throughout.
 	brokerPods := func() string {
 		return c.run("get", "pods", "-l", "app.kubernetes.io/instance="+c.release+",app.kubernetes.io/component=broker", "-o",
 			`jsonpath={range .items[*]}{.metadata.uid} {.status.containerStatuses[*].restartCount}{"\n"}{end}`)
@@ -36,8 +35,7 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 	pods := brokerPods()
 	brokers := len(strings.Split(pods, "\n"))
 	fresh := metrics.DepthFreshness.Seconds()
-	// frozen reports whether every broker is still scraped and its sample
-	// timestamp has stopped for at least the freshness window.
+	// frozen: every broker is still scraped but its sample is stale.
 	frozen := func(ct assert.TestingT) bool {
 		ages, err := a.brokerAges(bg)
 		if !assert.NoError(ct, err) || !assert.Len(ct, ages, brokers, "brokers Prometheus still scrapes") {
@@ -50,9 +48,8 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 		return ok
 	}
 
-	// The database refuses the brokers, as in an outage: new connections are
-	// rejected and the open ones terminated. Only the brokers' database
-	// changes; the psql session runs in the maintenance database postgres.
+	// Simulate an outage: refuse and terminate the brokers' connections. psql
+	// runs in the maintenance database so only the brokers' database changes.
 	dsn, err := url.Parse(c.run("get", "configmap", c.release+"-broker", "-o", "jsonpath={.data.HOPPER_DSN}"))
 	require.NoError(t, err)
 	user, db := dsn.User.Username(), strings.TrimPrefix(dsn.Path, "/")
@@ -72,8 +69,7 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 	require.NoError(t, psql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname = '"+db+"'"))
 	cut := time.Now()
 
-	// Every broker's sample fails and its timestamp freezes. After 15s the
-	// fresh-only query has no sample: the depth is unknown, not zero.
+	// Once samples are stale the fresh-only query is empty: unknown, not zero.
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		s, err := a.read(bg)
 		if assert.NoError(ct, err) {
@@ -84,9 +80,8 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 	require.EventuallyWithT(t, func(ct *assert.CollectT) { frozen(ct) }, 30*time.Second, 2*time.Second,
 		"the depth is unknown, but not because every broker's sample froze")
 
-	// KEDA treats the empty result as an error and, after three in a row,
-	// reports the fallback. The workers were idle at the minimum, so only the
-	// fallback can raise them: there is no backlog to read.
+	// KEDA treats three empty results as errors and applies the fallback; the
+	// workers were idle at the minimum, so only the fallback can raise them.
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		s, err := a.read(bg)
 		if assert.NoError(ct, err) {
@@ -119,7 +114,6 @@ func TestUnknownDepthHoldsTheFallback(t *testing.T) {
 	settled := time.Since(back)
 	require.Equal(t, pods, brokerPods(), "the brokers were replaced or restarted (pod UID and restart count)")
 
-	// The queue works end to end again.
 	cl, err := client.Dial(c.forward("svc/"+c.release+"-broker", "9090"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })

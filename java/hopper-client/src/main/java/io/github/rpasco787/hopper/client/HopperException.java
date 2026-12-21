@@ -3,21 +3,11 @@ package io.github.rpasco787.hopper.client;
 import io.grpc.Status;
 
 /**
- * A call to the broker failed. The original {@code StatusRuntimeException} is the
- * cause, so nothing is lost; this class says what a producer needs to decide
- * what to do next.
+ * A call to the broker failed; the original {@code StatusRuntimeException} is the cause.
  *
- * <p>The client never retries for you (docs/semantics.md §8). {@link #outcomeUnknown()}
- * is how it tells you whether a retry is a question at all:
- * <ul>
- *   <li>{@code false}: the call did not take effect, or it was a read. Retrying is safe.
- *   <li>{@code true}: the broker may have committed the write before the failure.
- *       Retry an {@code enqueue} only with an idempotency key, and never resend an
- *       unkeyed batch.
- * </ul>
- *
- * <p>The more specific subclasses exist for the codes a producer branches on.
- * Any other code, INTERNAL included, is a plain {@code HopperException}.
+ * <p>The client never retries. If {@link #outcomeUnknown()} is true the write may have
+ * committed: retry an {@code enqueue} only with an idempotency key, and never resend an
+ * unkeyed batch. Codes without a subclass, INTERNAL included, are a plain {@code HopperException}.
  */
 public class HopperException extends RuntimeException {
     private static final long serialVersionUID = 1L;

@@ -16,14 +16,8 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// streamControl is a client-side seam for the transport failures that matter
-// to this SDK: a stream that will not open, a Send that fails, a Send that
-// blocks, and a delivery that arrives before the Send that paid for it has
-// returned.
-//
-// It is an interceptor rather than an attempt to fill real HTTP/2 flow-control
-// windows. Filling a window works, but only sometimes and only at sizes that
-// change with the library; a hook happens exactly when the test says it does.
+// streamControl is a client interceptor that injects transport failures
+// (unopenable stream, failing or blocking Send, delivery beating its Send).
 type streamControl struct {
 	mu      sync.Mutex
 	onOpen  func(ctx context.Context) error
@@ -87,9 +81,8 @@ func (s *controlledStream) CloseSend() error {
 	return closeSend(s.ctx, func() error { return s.ClientStream.CloseSend() })
 }
 
-// gate is a one-shot release. Its cleanup is registered at construction, before
-// anything can block on it, so a failing test releases whatever it stranded
-// instead of hanging the package.
+// gate is a one-shot release; its cleanup opens it so a failing test can't
+// hang.
 type gate struct {
 	ch   chan struct{}
 	once sync.Once
@@ -104,9 +97,8 @@ func newGate(t *testing.T) *gate {
 
 func (g *gate) release() { g.once.Do(func() { close(g.ch) }) }
 
-// wait blocks until the gate opens or ctx ends. Scripts that block must use
-// this: a bare channel receive would ignore transport cancellation, and then
-// the harness itself would be the thing that cannot be shut down.
+// wait blocks until the gate opens or ctx ends. Blocking scripts must use it
+// rather than a bare receive, which would ignore cancellation.
 func (g *gate) wait(ctx context.Context) error {
 	select {
 	case <-g.ch:
@@ -189,8 +181,6 @@ func TestHalfCloseProducesEOF(t *testing.T) {
 	require.NoError(t, stream.CloseSend())
 	require.NoError(t, s.awaitEOF(ctx))
 
-	// The default script treats EOF as a clean end, so the client sees the
-	// stream finish rather than an error.
 	_, err := stream.Recv()
 	require.ErrorIs(t, err, io.EOF)
 }
@@ -243,8 +233,7 @@ func TestNonresponsiveHalfCloseStillRespectsCancellation(t *testing.T) {
 	f := startFake(t)
 	c := f.dial(t)
 
-	// A script that deliberately ignores the client's half-close, the way a
-	// broker wedged on a database call would.
+	// Ignores the half-close, like a broker wedged on a database call.
 	observed := make(chan error, 1)
 	f.set(func() {
 		f.onLease = func(ctx context.Context, s *fakeStream) error {
@@ -342,9 +331,8 @@ func TestStreamControlDeliversBeforeASendReturns(t *testing.T) {
 	stream := subscribe(t, ctx, c, &hopperv1.Subscription{Queues: []string{"q"}, WorkerId: "w", Credit: 0})
 	s := f.awaitStream(t, ctx)
 
-	// From here, a Send reaches the broker and only then blocks. That is the
-	// ordering the SDK has to survive: the answer to a credit message can
-	// arrive while the code that sent it is still inside Send.
+	// From here a Send reaches the broker and then blocks, so the delivery it
+	// paid for arrives while the sender is still inside Send.
 	g := newGate(t)
 	ctl.set(func() {
 		ctl.onSend = func(ctx context.Context, _ any, forward func() error) error {

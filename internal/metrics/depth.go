@@ -15,24 +15,19 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// DepthFreshness is how old a broker's last successful sample may be before
-// dashboards exclude its depth: three sample intervals (docs/semantics.md §14).
-// The dashboard's PromQL literal must match; the dashboard test checks it.
+// DepthFreshness is the sample age past which dashboards drop a broker's depth
+// (three intervals). The dashboard's PromQL literal must match; a test checks.
 const DepthFreshness = 15 * time.Second
 
 const defaultDepthInterval = 5 * time.Second
 
-// DepthSampler refreshes a Broker's queue depth from src every Interval
-// (default 5s), sampling once immediately. Every broker runs one per shard,
-// so every broker exports the same series for each shard: drop stale
-// (instance, shard) samples, take max across brokers per (queue, state,
-// shard), then sum across shards; never sum across brokers
-// (docs/semantics.md §14).
+// DepthSampler refreshes a Broker's queue depth from Source every Interval
+// (default 5s). Every broker samples every shard, so dashboards must take max
+// across brokers per shard, never sum them (docs/semantics.md §14).
 type DepthSampler struct {
 	Source  store.QueueDepthSource
 	Metrics *Broker
-	// Shard is the shard Source counts, and the shard label its series
-	// carry. Zero, the default, is the only shard of an unsharded store.
+	// Shard is the shard Source counts; zero for an unsharded store.
 	Shard    int
 	Interval time.Duration
 	Logger   *slog.Logger
@@ -68,8 +63,8 @@ func (s *DepthSampler) Run(ctx context.Context) error {
 	}
 }
 
-// Once reads and publishes one complete sample. Errors leave the last good
-// snapshot intact and are logged here so direct and looped calls behave alike.
+// Once reads and publishes one complete sample. On error the last good
+// snapshot stays, and the error is logged here.
 func (s *DepthSampler) Once(ctx context.Context) error {
 	sampleCtx, cancel := context.WithTimeout(ctx, s.interval())
 	defer cancel()
@@ -87,8 +82,7 @@ func (s *DepthSampler) Once(ctx context.Context) error {
 	return nil
 }
 
-// depthStates are reported for every labelled queue, zero-filled, so a queue
-// that drains reads 0 instead of disappearing (docs/semantics.md §14).
+// depthStates are reported zero-filled so a drained queue reads 0, not absent.
 var depthStates = []store.State{
 	store.StateScheduled, store.StateAvailable, store.StateLeased, store.StateDead,
 }
@@ -108,8 +102,7 @@ type depthCollector struct {
 	desc, sampledDesc *prometheus.Desc
 	labels            []string // allowlist plus _other, fixed at NewBroker
 	mu                sync.RWMutex
-	// snaps holds each shard's last successful sample; a shard is absent
-	// until its first. Guarded by mu.
+	// snaps holds each shard's last good sample. Guarded by mu.
 	snaps map[int]*depthSnapshot
 }
 
@@ -135,9 +128,8 @@ func (c *depthCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.sampledDesc
 }
 
-// Collect emits every shard sampled so far, and shard 0 always, so a broker
-// that has not sampled yet reports zeros as an unsharded broker does. A
-// shard's timestamp appears only once it has a successful sample.
+// Collect emits every sampled shard plus shard 0 always (zeros until sampled).
+// A shard's timestamp appears only after a successful sample.
 func (c *depthCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.RLock()
 	snaps := maps.Clone(c.snaps)
@@ -173,8 +165,7 @@ func validDepthState(state store.State) bool {
 	}
 }
 
-// UpdateDepth is UpdateShardDepth for shard 0, the only shard of an
-// unsharded store.
+// UpdateDepth is UpdateShardDepth for shard 0 (an unsharded store).
 func (b *Broker) UpdateDepth(rows []store.QueueDepth, at time.Time) error {
 	return b.UpdateShardDepth(0, rows, at)
 }

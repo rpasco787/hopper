@@ -27,9 +27,8 @@ public interface EnqueueResponseOrBuilder extends
 
   /**
    * <pre>
-   * deduplicated is true when an existing job with the same (queue,
-   * idempotency_key) was returned and nothing was inserted. The request's
-   * payload, priority and run_at were then ignored (docs/semantics.md §8).
+   * deduplicated: an existing job with the same (queue, idempotency_key) was
+   * returned and this request's fields were ignored.
    * </pre>
    *
    * <code>bool deduplicated = 2 [json_name = "deduplicated"];</code>

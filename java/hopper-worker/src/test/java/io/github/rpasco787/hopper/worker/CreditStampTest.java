@@ -19,11 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
-/**
- * The start rule's Stamp, through a real session (Java-only): the instant is read before the
- * transport has the credit, and the units are counted before onNext returns. On the manual
- * clock, with a StreamControl interceptor on the fake's channel.
- */
+/** Java-only: the start rule's Stamp through a real session, with a StreamControl interceptor. */
 class CreditStampTest {
     private static boolean isCredit(Object message) {
         return message instanceof LeaseJobsRequest r && r.getMsgCase() == LeaseJobsRequest.MsgCase.CREDIT;
@@ -84,10 +80,7 @@ class CreditStampTest {
         }
     }
 
-    /**
-     * The accounting exists before onNext returns: a delivery that answers a credit message
-     * while its send is still blocked is matched to it, not refused as an over-delivery.
-     */
+    /** A delivery answering a credit whose send is still blocked is matched, not refused as an over-delivery. */
     @Test
     void aDeliveryThatArrivesBeforeItsSendReturnsIsAccounted() throws Exception {
         var time = new ManualTimeSource(1_000_000_000L);
@@ -102,8 +95,7 @@ class CreditStampTest {
                     return;
                 }
                 forwarded.countDown();
-                // Still inside the send: wait until the broker has answered this credit and
-                // the delivery has reached the runner.
+                // Still inside the send: wait for the delivery to reach the runner.
                 long deadline = System.nanoTime() + Harness.BARRIER.toNanos();
                 while (spy.count() < 1 && !Context.current().isCancelled()) {
                     if (System.nanoTime() > deadline) {

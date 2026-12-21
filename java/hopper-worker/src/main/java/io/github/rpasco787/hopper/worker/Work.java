@@ -3,10 +3,8 @@ package io.github.rpasco787.hopper.worker;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * One delivery's claim on the lifecycle (worker/lifecycle.go work). It exists so a delivery that
- * ends early (malformed, refused, abandoned) still decrements exactly the counters it
- * incremented, exactly once. Every phase is active delivery work: a delivery holds its token
- * from the moment it is read off the stream until its confirmation ends.
+ * One delivery's claim on the lifecycle, so a delivery that ends early still decrements exactly
+ * the counters it incremented, exactly once.
  */
 final class Work {
     enum Phase { NONE, ACQUIRING, RUNNING, CONFIRMING }
@@ -20,9 +18,8 @@ final class Work {
     }
 
     /**
-     * The linearization point between shutdown and user code: one atomic decision under the
-     * lifecycle's lock, the one beginDrain takes. Winning it means this handler runs and the
-     * drain waits for it; losing it means user code never starts and the job is nacked unstarted.
+     * The linearization point with shutdown, under the lock beginDrain takes: true means the
+     * handler runs and the drain waits for it; false means the job is nacked unstarted.
      */
     boolean acceptHandler() {
         lock.lock();
@@ -37,7 +34,6 @@ final class Work {
         }
     }
 
-    /** Moves into the confirmation phase; handler and confirmation time are counted apart. */
     void confirming() {
         lock.lock();
         try {

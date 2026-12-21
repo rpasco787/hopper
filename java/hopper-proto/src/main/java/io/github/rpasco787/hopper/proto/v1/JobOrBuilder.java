@@ -36,9 +36,8 @@ public interface JobOrBuilder extends
 
   /**
    * <pre>
-   * payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-   * imposes additional Unicode/numeric constraints. Empty payload stores {}.
-   * Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+   * payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+   * jsonb rejects (some Unicode/numerics) are Internal.
    * </pre>
    *
    * <code>bytes payload = 3 [json_name = "payload"];</code>
@@ -59,8 +58,7 @@ public interface JobOrBuilder extends
 
   /**
    * <pre>
-   * priority is int32 on the wire and smallint in Postgres; protobuf has no
-   * 16-bit integer. The broker range-checks it.
+   * priority is a smallint in Postgres; the broker range-checks it.
    * </pre>
    *
    * <code>int32 priority = 5 [json_name = "priority"];</code>

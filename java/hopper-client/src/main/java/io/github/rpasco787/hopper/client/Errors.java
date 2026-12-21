@@ -4,29 +4,21 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 
 /**
- * Turns a status back into an exception a caller can branch on, keeping the
- * status underneath for anyone who wants it. The Java counterpart of
- * client.go's {@code wrap}, plus the one thing Go's errors do not carry:
- * whether a failed write may still have happened (see the table in
- * docs/design/java-producer-client.md).
+ * Maps a gRPC status to a typed exception, including whether a failed write may
+ * still have happened (table in docs/design/java-producer-client.md).
  */
 final class Errors {
     private Errors() {}
 
-    /**
-     * @param op the operation, as the message names it: {@code enqueue}, {@code enqueue batch},
-     *     {@code cancel} or {@code get job}
-     * @param mutating whether the call writes. A read's outcome is never unknown.
-     */
+    /** {@code mutating} is false for reads, whose outcome is never unknown. */
     static HopperException wrap(String op, StatusRuntimeException e, boolean mutating) {
         Status status = e.getStatus();
         Status.Code code = status.getCode();
         String description = status.getDescription();
         String message = "hopper: " + op + ": " + code + (description == null ? "" : ": " + description);
 
-        // A blocking call whose thread was interrupted is cancelled with the
-        // InterruptedException as its cause. Whatever swallowed the interrupt on
-        // the way up, the caller must still see it.
+        // An interrupted blocking call is cancelled with InterruptedException as
+        // its cause; restore the flag so the caller still sees the interrupt.
         if (e.getCause() instanceof InterruptedException) {
             Thread.currentThread().interrupt();
         }

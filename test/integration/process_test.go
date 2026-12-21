@@ -24,13 +24,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// TestBrokerLifecycle runs the real cmd/broker binary and observes it only from
-// outside: over gRPC, through the database, and by its exit status. It is the
-// evidence that the composition root actually starts all three sweeps and that
-// shutdown, with a lease stream and a health Watch still open, terminates.
-//
-// The binary is built with -race so a data race in the process fails the test
-// through its exit code rather than passing unseen.
+// TestBrokerLifecycle runs the real cmd/broker binary (built with -race) and
+// proves it starts all three sweeps and shuts down with streams still open.
 func TestBrokerLifecycle(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "broker")
 	output, err := exec.Command("go", "build", "-race", "-o", binary, "../../cmd/broker").CombinedOutput()
@@ -41,14 +36,12 @@ func TestBrokerLifecycle(t *testing.T) {
 	_, err = pool.Exec(ctx, "truncate jobs, cron_schedules")
 	require.NoError(t, err)
 
-	// Seed work for the janitor and the reaper BEFORE the process starts, so
-	// nothing here calls them by hand: only the binary's own loops can act.
+	// Seed janitor and reaper work before starting, so only the binary's loops act.
 	st := postgres.New(pool)
 	old, _, err := st.Enqueue(ctx, store.EnqueueParams{Queue: "old"})
 	require.NoError(t, err)
 	_, err = st.Cancel(ctx, old.ID)
 	require.NoError(t, err)
-	// Fixture setup only; production SQL stays in the backend.
 	_, err = pool.Exec(ctx, "update jobs set finished_at = now() - interval '48 hours' where id = $1", old.ID)
 	require.NoError(t, err)
 	expired, _, err := st.Enqueue(ctx, store.EnqueueParams{Queue: "expired", MaxAttempts: 1})
@@ -130,8 +123,6 @@ func TestBrokerLifecycle(t *testing.T) {
 	defer conn.Close()
 	client := hopperv1.NewHopperServiceClient(conn)
 
-	// The janitor deleted the old cancelled row and the reaper turned the
-	// exhausted expired lease into a dead one, with no help from this test.
 	require.Eventually(t, func() bool {
 		_, err := client.GetJob(ctx, &hopperv1.GetJobRequest{Id: old.ID.String()})
 		dead, deadErr := client.GetJob(ctx, &hopperv1.GetJobRequest{Id: expired.ID.String()})
@@ -139,7 +130,7 @@ func TestBrokerLifecycle(t *testing.T) {
 			dead.GetJob().GetState() == hopperv1.JobState_JOB_STATE_DEAD
 	}, 5*time.Second, 20*time.Millisecond, "the janitor and the reaper both ran")
 
-	// The promoter: a delayed job must become leasable on its own.
+	// The promoter must make a delayed job leasable on its own.
 	enq, err := client.Enqueue(ctx, &hopperv1.EnqueueRequest{Job: &hopperv1.JobSpec{
 		Queue: "later", RunAt: timestamppb.New(time.Now().Add(time.Second)),
 	}})
@@ -151,7 +142,7 @@ func TestBrokerLifecycle(t *testing.T) {
 			Queues: []string{"later"}, WorkerId: "process-test", Credit: 1,
 		}},
 	}))
-	got, err := stream.Recv() // the automatic promoter must make it leasable
+	got, err := stream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, enq.GetJob().GetId(), got.GetJob().GetId())
 	_, err = client.Ack(ctx, &hopperv1.AckRequest{Id: got.GetJob().GetId(), LeaseId: got.GetJob().GetLeaseId()})
@@ -181,8 +172,7 @@ func TestBrokerLifecycle(t *testing.T) {
 	_, err = watch.Recv()
 	require.NoError(t, err)
 
-	// The lease stream (now at zero credit) and the health Watch are both still
-	// open. SIGTERM must end the process anyway, cleanly and inside the timeout.
+	// SIGTERM must exit cleanly with the lease stream and health Watch still open.
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	select {
 	case <-exited:

@@ -20,8 +20,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// leaseRecorder is a fake Lease that hands out n jobs per call, up to total,
-// and records the arguments it was called with.
+// leaseRecorder is a fake Lease that hands out up to total jobs and records calls.
 type leaseRecorder struct {
 	mu        sync.Mutex
 	calls     []int // the n requested on each call
@@ -97,9 +96,8 @@ func TestLeaseStreamValidatesTheSubscription(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamNeverExceedsCredit is the whole reason the stream is
-// bidirectional. The worker declares capacity for 3; the store has 100 jobs
-// ready; the broker must hand over exactly 3 and then stop.
+// TestLeaseStreamNeverExceedsCredit: 3 credit and 100 ready jobs deliver
+// exactly 3.
 func TestLeaseStreamNeverExceedsCredit(t *testing.T) {
 	t.Parallel()
 
@@ -122,7 +120,6 @@ func TestLeaseStreamNeverExceedsCredit(t *testing.T) {
 		require.NotEmpty(t, resp.GetJob().GetId())
 	}
 
-	// Credit is spent. Nothing more may arrive, however many jobs are ready.
 	recvCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	done := make(chan struct{})
@@ -154,10 +151,9 @@ func TestLeaseStreamNeverExceedsCredit(t *testing.T) {
 	require.LessOrEqual(t, rec.maxRequested(), 3, "and it never asked the store for more than the credit")
 }
 
-// TestLeaseStreamLeasesOnlyAgainstCreditItHasReceived pins the invariant
-// credit-anchored freshness rests on (docs/design/credit-anchored-freshness.md):
-// every row the broker asks the store for is covered by credit the worker had
-// already sent. A broker that leased ahead of credit would fail here.
+// TestLeaseStreamLeasesOnlyAgainstCreditItHasReceived pins the credit
+// invariant (docs/design/credit-anchored-freshness.md): every lease is covered
+// by credit already received.
 func TestLeaseStreamLeasesOnlyAgainstCreditItHasReceived(t *testing.T) {
 	t.Parallel()
 
@@ -214,10 +210,7 @@ func TestLeaseStreamLeasesOnlyAgainstCreditItHasReceived(t *testing.T) {
 	require.Equal(t, 7, asked)
 }
 
-// TestLeaseStreamSendsNoRowsBeyondWhatItAskedFor: a store that returns more
-// rows than the lease asked for must not make the broker spend credit it was
-// never given. The stream ends INTERNAL and sends none of that batch; their
-// leases expire and the reaper takes them back (docs/semantics.md §11.5).
+// TestLeaseStreamSendsNoRowsBeyondWhatItAskedFor: excess rows end the stream INTERNAL, none sent.
 func TestLeaseStreamSendsNoRowsBeyondWhatItAskedFor(t *testing.T) {
 	t.Parallel()
 
@@ -242,8 +235,7 @@ func TestLeaseStreamSendsNoRowsBeyondWhatItAskedFor(t *testing.T) {
 	require.Equal(t, codes.Internal, status.Code(err))
 }
 
-// TestLeaseStreamResumesOnCredit: after the worker returns credit, delivery
-// continues on the same stream without reconnecting.
+// TestLeaseStreamResumesOnCredit: new credit resumes delivery on the same stream.
 func TestLeaseStreamResumesOnCredit(t *testing.T) {
 	t.Parallel()
 
@@ -295,9 +287,8 @@ func TestLeaseStreamPassesSubscriptionToTheStore(t *testing.T) {
 	require.Equal(t, 90*time.Second, rec.dur)
 }
 
-// TestLeaseStreamCapsTheBatch: a worker with 1000 credit requests at most
-// MaxLeaseBatch rows per store call, not per stream lifetime or outstanding
-// delivery set (docs/semantics.md §11).
+// TestLeaseStreamCapsTheBatch: MaxLeaseBatch caps each store call, not the
+// stream's total (docs/semantics.md §11).
 func TestLeaseStreamCapsTheBatch(t *testing.T) {
 	t.Parallel()
 
@@ -322,8 +313,8 @@ func TestLeaseStreamCapsTheBatch(t *testing.T) {
 	require.LessOrEqual(t, rec.maxRequested(), 4)
 }
 
-// TestLeaseStreamPollsAnEmptyQueue: an empty queue is not an error and not a
-// hot loop. The stream stays open and keeps asking.
+// TestLeaseStreamPollsAnEmptyQueue: an empty queue is polled, not an error or
+// a hot loop.
 func TestLeaseStreamPollsAnEmptyQueue(t *testing.T) {
 	t.Parallel()
 
@@ -376,8 +367,7 @@ func TestLeaseStreamStoreErrorEndsTheStream(t *testing.T) {
 	require.Equal(t, codes.Internal, status.Code(err))
 }
 
-// TestLeaseStreamEndsCleanlyOnHalfClose: a worker that is shutting down closes
-// its send side, and the stream ends with io.EOF, not an error.
+// TestLeaseStreamEndsCleanlyOnHalfClose: half-close ends the stream with io.EOF.
 func TestLeaseStreamEndsCleanlyOnHalfClose(t *testing.T) {
 	t.Parallel()
 
@@ -400,8 +390,7 @@ func TestLeaseStreamEndsCleanlyOnHalfClose(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF, "a half-close is a clean end, not a failure")
 }
 
-// TestLeaseStreamStopsOnDrain is what makes GracefulStop terminate. Without
-// it the server would wait forever for a stream that has no reason to end.
+// TestLeaseStreamStopsOnDrain: drain ends the stream, so GracefulStop returns.
 func TestLeaseStreamStopsOnDrain(t *testing.T) {
 	t.Parallel()
 
@@ -425,9 +414,8 @@ func TestLeaseStreamStopsOnDrain(t *testing.T) {
 		"a draining broker tells the worker to reconnect elsewhere")
 }
 
-// invalidSubscriptionDurations reuse the table Heartbeat is tested with: the
-// same leaseDuration rules apply to a Subscription, and nothing invalid may
-// reach the store's Lease.
+// TestLeaseStreamInvalidDurationsNeverReachLease reuses Heartbeat's table of
+// invalid durations.
 func TestLeaseStreamInvalidDurationsNeverReachLease(t *testing.T) {
 	t.Parallel()
 
@@ -474,10 +462,8 @@ func TestDrainConcurrent(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamBusyTermination: a stream whose queue is never empty and whose
-// worker has effectively unlimited credit must still stop on drain and on
-// half-close. Termination that only happened while idle would leave
-// GracefulStop waiting on exactly the busiest workers.
+// TestLeaseStreamBusyTermination: a never-idle stream still stops on drain
+// and half-close.
 func TestLeaseStreamBusyTermination(t *testing.T) {
 	t.Parallel()
 
@@ -524,9 +510,8 @@ func TestLeaseStreamBusyTermination(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamDrainBeforeSubscribe: the handler is parked in its very first
-// receive, with no subscription ever sent. Drain must still end it; otherwise
-// a client that connects and says nothing pins GracefulStop forever.
+// TestLeaseStreamDrainBeforeSubscribe: drain ends a stream still waiting for
+// its subscription.
 func TestLeaseStreamDrainBeforeSubscribe(t *testing.T) {
 	t.Parallel()
 
@@ -536,8 +521,7 @@ func TestLeaseStreamDrainBeforeSubscribe(t *testing.T) {
 
 	stream, err := client.LeaseJobs(ctxT(t))
 	require.NoError(t, err)
-	// Header blocks until the server answers, so a goroutine sitting in it also
-	// has to be released when the stream ends.
+	// Header blocks until the server answers.
 	headerDone := make(chan struct{})
 	go func() {
 		defer close(headerDone)
@@ -552,8 +536,7 @@ func TestLeaseStreamDrainBeforeSubscribe(t *testing.T) {
 	waitFor(t, headerDone, "the Header goroutine to exit")
 }
 
-// TestLeaseStreamDrainCancelsQuery: drain arrives while the handler is inside
-// store.Lease. The query's context must be cancelled, not waited out.
+// TestLeaseStreamDrainCancelsQuery: drain cancels an in-flight store.Lease.
 func TestLeaseStreamDrainCancelsQuery(t *testing.T) {
 	t.Parallel()
 
@@ -579,11 +562,7 @@ func TestLeaseStreamDrainCancelsQuery(t *testing.T) {
 	waitFor(t, exited, "the Lease query to see its context cancelled")
 }
 
-// TestLeaseStreamBlockedSendTerminates: the handler is stuck in a transport
-// Send that will not complete. Drain and half-close must still end it, and it
-// must not wait for the Send: gRPC only cancels the transport after the
-// handler returns. Once the test simulates that, the abandoned Send and the
-// receive pump must both drain out.
+// TestLeaseStreamBlockedSendTerminates: drain and half-close end a handler stuck in Send.
 func TestLeaseStreamBlockedSendTerminates(t *testing.T) {
 	t.Parallel()
 
@@ -600,8 +579,7 @@ func TestLeaseStreamBlockedSendTerminates(t *testing.T) {
 			},
 		},
 		{
-			// More than the reader could buffer if it blocked on each credit
-			// message, so the EOF behind them is only seen if it never does.
+			// Enough that EOF is seen only if the reader never blocks on credit.
 			name: "half close behind many credits",
 			terminate: func(_ *Service, s *fakeLeaseStream) {
 				for range 100 {
@@ -700,9 +678,8 @@ func TestLeaseStreamCreditValidation(t *testing.T) {
 		})
 	}
 
-	// The outstanding total is a uint32 on the wire's terms. Adding past it must
-	// fail loudly; wrapping to a small number would silently starve the worker.
-	// Lease is gated so the credit has not been spent when the addition arrives.
+	// Credit past uint32 must fail, not wrap. Lease is gated so the credit is
+	// unspent when the addition arrives.
 	t.Run("overflow is ResourceExhausted", func(t *testing.T) {
 		t.Parallel()
 
@@ -726,16 +703,15 @@ func TestLeaseStreamCreditValidation(t *testing.T) {
 	})
 }
 
-// TestLeaseStreamClientCancellation: a client that goes away must free the
-// handler wherever it is parked, and the server sees Canceled, not a fault.
+// TestLeaseStreamClientCancellation: client cancellation frees the handler
+// wherever it is parked, with Canceled.
 func TestLeaseStreamClientCancellation(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name string
-		// setup returns the store, the subscription to send (nil sends nothing),
-		// the poll interval, and a function that blocks until the handler is
-		// parked at the point under test.
+		// setup's last result blocks until the handler is parked; a nil
+		// subscription sends nothing.
 		setup func(tr *streamTracker, opened <-chan struct{}) (*fakeStore, *hopperv1.LeaseJobsRequest, time.Duration, func(*testing.T))
 	}{
 		{"initial receive", func(tr *streamTracker, _ <-chan struct{}) (*fakeStore, *hopperv1.LeaseJobsRequest, time.Duration, func(*testing.T)) {
@@ -796,10 +772,8 @@ func TestLeaseStreamClientCancellation(t *testing.T) {
 	}
 }
 
-// TestLeaseStreamSendFailureLeavesLeases: a Send that fails part way through a
-// batch ends the stream and does nothing else. The jobs in the batch stay
-// leased; the reaper, not the stream, gives them back (docs/semantics.md §11).
-// An Ack or Nack here would be a guess about whether the worker got the job.
+// TestLeaseStreamSendFailureLeavesLeases: a failed Send ends the stream and
+// leaves the batch leased for the reaper (docs/semantics.md §11).
 func TestLeaseStreamSendFailureLeavesLeases(t *testing.T) {
 	t.Parallel()
 

@@ -7,67 +7,39 @@
 #
 # Settings, all from the environment:
 #   REF            build broker and worker from this git ref (default: the working tree)
-#   BROKERS        1, 2 or 4 (default 1); workers split evenly, one worker service per broker, and producers alternate
-#   SHARDS         1 or 2 PostgreSQL shards (default 1). 2 adds postgres-1 and gives every broker
-#                  both DSNs (HOPPER_SHARD_DSNS, HOPPER_DSN emptied); each shard's statistics are
-#                  kept apart (statements-<i>.txt, waits-<i>.psv, counters-<i>.txt) and summed
-#                  into the row. WARM_JOBS needs SHARDS=1
+#   BROKERS        1, 2 or 4 (default 1); workers split evenly, one worker service per broker
+#   SHARDS         1 or 2 PostgreSQL shards (default 1); per-shard statistics are summed into the row
 #   WORKERS        worker containers (default 4), CONCURRENCY slots each (default 16)
-#   WORKER         go (default) runs cmd/worker; java runs the Java example worker
-#                  (java/hopper-example-worker), built from REF's java/ (deploy/bench/java.yaml)
-#   WORKER_MEM     every worker container's memory limit, with no swap beyond it, e.g. 384m
-#                  (default none). A Java worker's heap is 75% of it (-XX:MaxRAMPercentage=75)
-#   WORKER_JVM     WORKER=java: the JVM's flags, space-separated (default -XX:+UseSerialGC)
+#   WORKER         go (default) or java (java/hopper-example-worker, deploy/bench/java.yaml)
+#   WORKER_MEM     every worker's memory limit, no swap, e.g. 384m; a Java heap is 75% of it
+#   WORKER_JVM     WORKER=java: JVM flags (default -XX:+UseSerialGC)
 #   JOBS           drain: jobs to preload (default 40000)
-#   WARM_JOBS      drain: also report warm_throughput, over the jobs that finished after
-#                  the WARM_JOBS-th completion (default 0: not reported)
+#   WARM_JOBS      drain: report warm_throughput after the WARM_JOBS-th completion (SHARDS=1 only)
 #   RATE DURATION PRODUCERS BATCH WORK_MS
-#                  steady: the offered load (default 1000 jobs/s, 30s, 8, 1, 0). WORK_MS
-#                  also sets a drain's preloaded handler time
-#   WARMUP         steady: seconds of the same load, under its own run id, before the
-#                  measured run (default 0)
-#   DB_MAX_CONNS   the brokers' pool size; unset keeps the binary's default
+#                  steady: the offered load (default 1000 jobs/s, 30s, 8, 1, 0); WORK_MS applies to drain too
+#   WARMUP         steady: seconds of the same load, under its own run id, before the measured run
+#   DB_MAX_CONNS   the brokers' pool size
 #   SYNC_COMMIT    PostgreSQL synchronous_commit (default on; off is a diagnostic)
-#   PG_ARGS        extra server settings as name=value words, e.g. "commit_delay=200 commit_siblings=5"
-#   EXPLAIN        1 logs a sample of executed plans with buffer counts (auto_explain) to
-#                  logs.txt. A diagnostic: its overhead means the run's numbers are not a result
-#   BENCH_SQL      SQL run once the brokers have migrated and before the preload
-#   PAYLOAD_BYTES  pad every job's payload to at least this many bytes (default 0)
-#   VARIANT        free text naming what this run changes (default empty). Rows
-#                  group by it, so an A/B on one build is two variants
+#   PG_ARGS        extra server settings as name=value words
+#   EXPLAIN        1 logs sampled plans (auto_explain); a diagnostic, not a result
+#   BENCH_SQL      SQL run after migration, before the preload
+#   PAYLOAD_BYTES  pad every job's payload to at least this many bytes
+#   VARIANT        names what this run changes; rows group by it
 #   BROKER_ENV WORKER_ENV
-#                  space-separated NAME=value settings for every broker or worker,
-#                  e.g. WORKER_ENV="HOPPER_LOG_LEVEL=info". They override the stack's
-#                  own (settings.yaml), and a run stops if Compose wouldn't apply one
-#   TRACE          1 samples cumulative lease calls and time, and dead tuples, every
-#                  TRACE_EVERY seconds (default 10) into trace.psv, to see drift
-#   STATS_SETTLE   seconds to wait before each snapshot of cumulative statistics (default 11)
-#   PROFILE        1 takes a CPU profile of `broker` mid-run (REF must have -debug-listen)
-#   PIN            1 pins each role to its own Docker VM CPUs (needs 8; see the layout below).
-#                  Each shard gets one CPU, so SHARDS=1 runs PostgreSQL on CPU 0 alone
-#   JFR            WORKER=java drains: a JFR recording (settings=profile, pinned virtual
-#                  threads at any duration) of this many seconds from each JVM's start,
-#                  copied to <worker>.jfr JFR_SETTLE (default 5) seconds after it ends
-#   WORKER_PPROF   WORKER=go drains: this many seconds after the workers start, the first
-#                  worker's heap and goroutine profiles and a CPU profile of
-#                  WORKER_PPROF_SECONDS (default 5); needs a cmd/worker with -debug-listen
+#                  space-separated NAME=value overrides for every broker or worker
+#   TRACE          1 samples lease cost and dead tuples every TRACE_EVERY s (default 10) to trace.psv
+#   STATS_SETTLE   seconds to wait before each statistics snapshot (default 11)
+#   PROFILE        1 takes a broker CPU profile mid-run (needs -debug-listen)
+#   PIN            1 pins each role to its own VM CPUs (needs 8; layout below)
+#   JFR            WORKER=java drains: seconds of JFR recording per JVM; JFR_SETTLE (default 5)
+#   WORKER_PPROF   WORKER=go drains: seconds before fetching the first worker's profiles;
+#                  WORKER_PPROF_SECONDS (default 5) for the CPU profile
 #   OUT            evidence root (default ${TMPDIR:-/tmp}/hopper-bench); LABEL names the row
 #   KEEP           1 leaves the stack up afterwards
 #
-# Prints one CSV row and appends it to $OUT/results.csv. Nothing else may use
-# Docker heavily during a run: stop a kind cluster or chaos project first.
-#
-# Each run keeps machine.txt (the Docker VM), waits.psv/waits.txt (active
-# PostgreSQL backends by wait event, once a second) and, with PIN=1,
-# cpuset.yaml. For the workers it keeps proc.txt (each worker process's /proc
-# stat and status at the measured interval's ends, read from the VM's PID
-# namespace), workers.json (their docker inspect, trimmed), brokers.log (the
-# brokers' lines, for startup) and <worker>.stdout and .stderr;
-# scripts/bench_workers.py turns them into the worker columns. A run with no
-# wait samples, no broker CPU samples, no lease statement, (drain) any retried
-# job, or a worker that exited, was OOM-killed or has no /proc statistics
-# writes rejected.txt and no row. Summarize a results.csv with
-# scripts/bench_summary.py.
+# Prints one CSV row and appends it to $OUT/results.csv; summarize with
+# scripts/bench_summary.py. Nothing else may use Docker heavily during a run.
+# A run that isn't fully measured writes rejected.txt and no row.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -113,20 +85,17 @@ done
 if [ -n "${JFR:-}" ]; then
   { [ "$worker_sdk" = java ] && [ "$scenario" = drain ]; } || { echo "JFR applies to WORKER=java drains only" >&2; exit 2; }
   [ "$JFR" -gt 0 ] || { echo "JFR must be at least 1 second" >&2; exit 2; }
-  # A fixed duration, because a recording left for exit is lost: the example
-  # worker halts in its shutdown hook. Pinned threads at any duration (JFR's
-  # default threshold is 20 ms); the startup lines off, so stdout stays JSON.
+  # A fixed duration: a recording left for exit is lost, since the example
+  # worker halts in its shutdown hook. Startup lines off so stdout stays JSON.
   java_opts="$java_opts -XX:StartFlightRecording=filename=/tmp/hopper.jfr,settings=profile,duration=${JFR}s,jdk.VirtualThreadPinned#threshold=0ms -Xlog:jfr+startup=off"
 fi
 if [ -n "${WORKER_PPROF:-}" ]; then
   { [ "$worker_sdk" = go ] && [ "$scenario" = drain ]; } || { echo "WORKER_PPROF applies to WORKER=go drains only" >&2; exit 2; }
-  # cmd/worker serves its profiles only when asked (docs/semantics.md §14).
   WORKER_ENV="${WORKER_ENV:+$WORKER_ENV }HOPPER_DEBUG_LISTEN=0.0.0.0:6060"
 fi
 if [ "${WARM_JOBS:-0}" != 0 ]; then
   [ "$scenario" = drain ] || { echo "WARM_JOBS applies to drain only" >&2; exit 2; }
   [ "$WARM_JOBS" -lt "$jobs" ] || { echo "WARM_JOBS must be less than JOBS" >&2; exit 2; }
-  # The warm pace orders completions across every shard; only one is supported.
   [ "$shards" = 1 ] || { echo "WARM_JOBS needs SHARDS=1" >&2; exit 2; }
 fi
 if [ "${WARMUP:-0}" != 0 ] && [ "$scenario" != steady ]; then
@@ -148,9 +117,8 @@ for kv in ${PG_ARGS:-}; do
   case "$kv" in *=*) ;; *) echo "PG_ARGS entries must be name=value: $kv" >&2; exit 2 ;; esac
   case "$kv" in *\"*) echo "PG_ARGS entries may not contain quotes: $kv" >&2; exit 2 ;; esac
 done
-# Rows group by their columns, and these settings aren't columns, so a run
-# that changes one must name itself or the summary would pool it with
-# default runs.
+# These settings aren't columns, so without a VARIANT the summary would pool
+# the run with default runs.
 if [ -z "$variant" ]; then
   for knob in BROKER_ENV WORKER_PPROF WORKER_ENV PG_ARGS BENCH_SQL WORKER_JVM; do
     [ -z "${!knob:-}" ] || { echo "$knob changes the run: name it with VARIANT" >&2; exit 2; }
@@ -162,9 +130,7 @@ if [ -z "$variant" ]; then
   [ "${EXPLAIN:-0}" != 1 ] || { echo "EXPLAIN changes the run: name it with VARIANT" >&2; exit 2; }
   [ "${JFR:-0}" = 0 ] || { echo "JFR changes the run: name it with VARIANT" >&2; exit 2; }
 fi
-# The instruments (this script, loadgen and the Compose files) always come
-# from the working tree, whatever REF says, so each row names their revision
-# too. Evidence and notes under docs/ don't count.
+# The harness always comes from the working tree, so each row names its revision too.
 harness="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':(exclude)docs' || echo -dirty)"
 vm_cpus="$(docker info --format '{{.NCPU}}')"
 if [ "$pin" = 1 ] && [ "$vm_cpus" -lt 8 ]; then
@@ -172,9 +138,7 @@ if [ "$pin" = 1 ] && [ "$vm_cpus" -lt 8 ]; then
   exit 2
 fi
 
-# Images. A ref is built from `git archive`, so uncommitted files never leak
-# into it, and its images are reused across runs; the working tree is rebuilt
-# every time. The Java worker builds from java/ alone, as its Dockerfile asks.
+# A ref is built from `git archive` and its images reused; the working tree is rebuilt.
 go_bins="broker"
 if [ "$worker_sdk" = go ]; then go_bins="broker worker"; fi
 if [ -n "${REF:-}" ]; then
@@ -217,11 +181,8 @@ files=(-f docker-compose.yml -f deploy/bench/compose.yaml)
 if [ "$worker_sdk" = java ]; then files+=(-f deploy/bench/java.yaml); fi
 if [ "$pin" = 1 ]; then
   cat >"$dir/cpuset.yaml" <<'EOF'
-# Written by scripts/bench.sh for PIN=1. Each role gets its own VM CPUs, and
-# the layout is the same at every broker and shard count, so only the counts
-# change. Each PostgreSQL shard gets one CPU (shard 0 CPU 0, shard 1 CPU 1).
-# Every broker may use CPUs 2 and 3, so the brokers' CPU budget is two CPUs
-# however many there are; Go sizes GOMAXPROCS from the set.
+# PIN=1 layout, same at every broker and shard count. Each PostgreSQL shard gets
+# one CPU (shard 0 CPU 0, shard 1 CPU 1); all brokers share CPUs 2 and 3.
 services:
   postgres: {cpuset: "0"}
   postgres-1: {cpuset: "1"}
@@ -237,14 +198,10 @@ services:
 EOF
   files+=(-f "$dir/cpuset.yaml")
 fi
-# Throwaway helper containers (the /proc reader, profile fetches) run on
-# loadgen's CPU under PIN=1, away from every measured role.
+# Helper containers run on loadgen's CPU under PIN=1, away from measured roles.
 helper=(--rm)
 if [ "$pin" = 1 ]; then helper+=(--cpuset-cpus 7); fi
-# The server's command line for this run, kept as evidence. It replaces the
-# overlay's command, which stays for anyone running the stack by hand. (The
-# array is never empty when expanded: bash 3.2, macOS's, treats an empty
-# "${a[@]}" as unbound under set -u.)
+# Never empty: bash 3.2 treats an empty "${a[@]}" as unbound under set -u.
 preload_libs="pg_stat_statements"
 if [ "${EXPLAIN:-0}" = 1 ]; then preload_libs="pg_stat_statements,auto_explain"; fi
 pg_settings=("shared_preload_libraries=$preload_libs" "synchronous_commit=${SYNC_COMMIT:-on}")
@@ -265,8 +222,7 @@ for kv in ${PG_ARGS:-}; do pg_settings+=("$kv"); done
   done
 } >"$dir/postgres.yaml"
 files+=(-f "$dir/postgres.yaml")
-# Two shards: every broker gets both DSNs in shard order, and HOPPER_DSN is
-# emptied, because a broker given both refuses to start.
+# HOPPER_DSN is emptied: a broker given both it and shard DSNs refuses to start.
 if [ "$shards" = 2 ]; then
   dsns="postgres://hopper:hopper@postgres:5432/hopper?sslmode=disable postgres://hopper:hopper@postgres-1:5432/hopper?sslmode=disable"
   {
@@ -279,8 +235,6 @@ if [ "$shards" = 2 ]; then
   } >"$dir/shards.yaml"
   files+=(-f "$dir/shards.yaml")
 fi
-# One memory limit for every worker container, with no swap beyond it, so both
-# SDKs run under the same ceiling and a Java heap is sized from it.
 if [ -n "$worker_mem" ]; then
   {
     echo "# Written by scripts/bench.sh: WORKER_MEM for every worker service, swap included."
@@ -291,10 +245,7 @@ if [ -n "$worker_mem" ]; then
   } >"$dir/workers-mem.yaml"
   files+=(-f "$dir/workers-mem.yaml")
 fi
-# Per-run settings, as a Compose file of their own merged after the bench
-# overlay. Compose prefers a service's environment to its env_file, and a
-# later file's environment to an earlier one's, so this is the one place a
-# run can override what the stack already sets (the workers' log level, say).
+# Per-run settings as a later Compose file; an env_file can't override.
 bench_services="broker broker-standby broker-3 broker-4 worker worker-b worker-c worker-d"
 settings_for() { case "$1" in broker*) echo "${BROKER_ENV:-}" ;; *) echo "${WORKER_ENV:-}" ;; esac; }
 if [ -n "${BROKER_ENV:-}${WORKER_ENV:-}" ]; then
@@ -322,8 +273,7 @@ fi
   if [ "$scenario" = drain ]; then echo "warm jobs: ${WARM_JOBS:-0}"; else echo "warmup: ${WARMUP:-0}s"; fi
 } >"$dir/machine.txt"
 if [ "$worker_sdk" = java ]; then
-  # The JVM's own account of its heap, collector and CPUs, through the image's
-  # start script, under the workers' memory limit and CPU set.
+  # The JVM's heap, collector and CPUs under the workers' memory limit and CPU set.
   probe=(--rm)
   if [ -n "$worker_mem" ]; then probe+=(--memory "$worker_mem" --memory-swap "$worker_mem"); fi
   if [ "$pin" = 1 ]; then probe+=(--cpuset-cpus 4-6); fi
@@ -339,34 +289,24 @@ export HOPPER_BENCH_TAG="$tag" HOPPER_BENCH_BROKER_ENV="$dir/broker.env"
 export HOPPER_BENCH_SYNC_COMMIT="${SYNC_COMMIT:-on}" HOPPER_BENCH_CONCURRENCY="$concurrency"
 export HOPPER_BENCH_JAVA_OPTS="$java_opts"
 compose() { docker compose -p hopper-bench "${files[@]}" "$@"; }
-# sql_on runs a statement on one shard's service; sql on shard 0; sql_each on
-# every shard in shard order, one shard's output after another's.
 sql_on() { compose exec -T "$1" psql -U hopper -d hopper -qAt -c "$2"; }
 sql() { sql_on postgres "$1"; }
-# Its own IFS, because a caller's `IFS='|' read ... <<<"$(sql_each ...)"` is
-# in effect here too, and the service list splits on spaces.
+# Runs on every shard in order. Sets its own IFS; a caller's IFS='|' applies here too.
 sql_each() { local svc IFS=$' \t\n'; for svc in $pg_services; do sql_on "$svc" "$1"; done; }
-# Adds up |-separated numeric lines column by column, into one line.
 sum_columns() {
   awk -F'|' '{ for (i = 1; i <= NF; i++) s[i] += $i; if (NF > n) n = NF }
     END { for (i = 1; i <= n; i++) printf "%s%.0f", (i > 1 ? "|" : ""), s[i]; printf "\n" }'
 }
-# Commits and WAL across the database, and how updates landed on jobs, as
-# xact_commit|wal_sync|wal_bytes|n_tup_upd|n_tup_hot_upd|n_dead_tup: one line
-# per shard, in shard order.
+# xact_commit|wal_sync|wal_bytes|n_tup_upd|n_tup_hot_upd|n_dead_tup, one line per shard.
 shard_counters() {
   sql_each "select d.xact_commit, w.wal_sync, w.wal_bytes, t.n_tup_upd, t.n_tup_hot_upd, t.n_dead_tup
        from pg_stat_database d, pg_stat_wal w, pg_stat_user_tables t
        where d.datname = current_database() and t.relname = 'jobs'"
 }
-# Backends publish statistics on their own schedule, and an idle one can hold
-# them for up to 10 seconds (PGSTAT_IDLE_INTERVAL). Waiting this long before
-# each snapshot keeps the preload out of the first and the run's tail in the
-# second.
+# Idle backends hold statistics up to 10 s (PGSTAT_IDLE_INTERVAL); wait first.
 settle_stats() { sleep "${STATS_SETTLE:-11}"; }
 
-# Read every per-run setting back from Compose's merged model, so one Compose
-# would not apply stops the run instead of being silently ignored.
+# A setting Compose would not apply stops the run instead of being ignored.
 if [ -f "$dir/settings.yaml" ]; then
   model="$(compose config --format json)"
   for svc in $bench_services; do
@@ -384,8 +324,7 @@ warm_throughput=""
 pprofer=""
 jfr_missing=""
 max_leased=""
-# A run can stop before stop_samplers is defined (a broker that exits during
-# compose up --wait), and its logs and teardown matter most then.
+# A run can stop before stop_samplers is defined (e.g. during compose up --wait).
 cleanup() {
   if declare -F stop_samplers >/dev/null; then stop_samplers; fi
   compose logs --no-color >"$dir/logs.txt" 2>&1 || true
@@ -403,8 +342,7 @@ services="$pg_services $broker_services"
 # shellcheck disable=SC2086 # word splitting is the point
 compose up -d --no-build --wait $services >/dev/null
 sql_each "create extension pg_stat_statements" >/dev/null
-# The brokers migrate every shard on start, and nothing guarantees they are
-# done when Compose says they are running.
+# The brokers migrate on start; Compose's "running" doesn't mean migrated.
 deadline=$((SECONDS + 60))
 for svc in $pg_services; do
   until [ "$(sql_on "$svc" "select to_regclass('public.jobs') is not null")" = t ]; do
@@ -417,8 +355,7 @@ if [ -n "${BENCH_SQL:-}" ]; then
   sql_each "$BENCH_SQL" >/dev/null
 fi
 
-# Workers split evenly across the brokers, the first services taking any
-# remainder. Worker service i dials broker i, so the split is exact.
+# Worker service i dials broker i; the first services take any remainder.
 worker_services=(worker worker-b worker-c worker-d)
 scale=()
 for i in 0 1 2 3; do
@@ -429,18 +366,15 @@ done
 start_workers() {
   compose up -d --no-build --no-deps "${scale[@]}" "${worker_services[@]}" >/dev/null
 }
-# Worker containers, stopped ones too, so a worker that died is still judged.
+# Stopped ones too, so a worker that died is still judged.
 worker_ids() { compose ps -a -q "${worker_services[@]}"; }
-# /hopper-bench-worker-b-1 -> worker-b-1
 container_name() {
   local n
   n="$(docker inspect --format '{{.Name}}' "$1")"
   echo "${n#/hopper-bench-}"
 }
-# Every worker process's /proc/<pid>/stat and status, read from the Docker VM's
-# PID namespace by a throwaway container of the stack's own PostgreSQL image,
-# each pair after a line "== <label> <container> <pid>". stat's utime and stime
-# count every thread of the process, a JVM's compiler and collector threads too.
+# Every worker process's /proc stat and status, read from the VM's PID
+# namespace, each after a line "== <label> <container> <pid>".
 proc_snapshot() { # label
   local pairs
   # shellcheck disable=SC2046 # one word per container
@@ -452,9 +386,7 @@ proc_snapshot() { # label
     while [ $# -ge 2 ]; do echo "== $label $1 $2"; cat "/proc/$2/stat" "/proc/$2/status"; shift 2; done
   ' snapshot "$1" $pairs >>"$dir/proc.txt" 2>&1 || true
 }
-# WORKER_PPROF seconds after the workers start: the first worker's heap and
-# goroutine profiles (text, ending with the runtime's memory statistics) and a
-# CPU profile, fetched over the Compose network by a throwaway container.
+# The first worker's heap, goroutine and CPU profiles, over the Compose network.
 worker_pprof() {
   sleep "$WORKER_PPROF"
   local id host net
@@ -477,19 +409,14 @@ if [ "$brokers" = 4 ]; then
 fi
 loadgen() { compose run --rm -T --no-deps loadgen "$@"; }
 
-# CPU per container, sampled through workload completion, with no idle tail.
-# Drain includes worker startup: collect a baseline before any worker can
-# consume, then sample throughout Compose startup as well as the drain.
+# CPU per container. A drain samples from before any worker can consume.
 sample_once() {
   docker stats --no-stream --format '{{.Name}},{{.CPUPerc}}' | grep '^hopper-bench-' >>"$dir/stats.csv" || true
 }
 sample() {
   until [ -e "$dir/samplers.stop" ]; do sample_once; done
 }
-# Samplers are asked to stop, not killed: killing one orphans the docker call
-# it is in (a docker stats sample takes about 2s), whose output then lands
-# after the row has been computed. Each finishes its current sample first, so
-# the last sample can reach up to ~2s past the end of the workload.
+# Ask samplers to stop, don't kill: that orphans a docker call whose output lands late.
 stop_samplers() {
   [ -n "$samplers" ] || return 0
   : >"$dir/samplers.stop"
@@ -497,13 +424,8 @@ stop_samplers() {
   rm -f "$dir/samplers.stop"
   samplers=""
 }
-# Active client backends by wait event, once a second, as
-# time|type|event|count, with one time|SAMPLE|-|0 line per sample. A backend
-# that is active with no wait event is on a CPU or queued for one, so a starved
-# host grows "CPU"; contention between lessors grows Lock and LWLock instead.
-# The harness's own psql sessions are left out.
-# With two shards each shard's samples go to waits-<i>.psv, taken back to back
-# once a second; waits.psv is then built from them (merge_waits).
+# Active backends by wait event as time|type|event|count, plus a time|SAMPLE|-|0
+# line per sample. No wait event counts as "CPU". Harness sessions excluded.
 waits_query="select to_char(clock_timestamp(), 'HH24:MI:SS.MS'), 'SAMPLE', '-', 0
        union all
        select to_char(clock_timestamp(), 'HH24:MI:SS.MS'), coalesce(wait_event_type, 'CPU'),
@@ -523,9 +445,7 @@ waits_once() {
     i=$((i + 1))
   done
 }
-# One sample is one pass over every shard, so waits.psv keeps shard 0's
-# SAMPLE lines and every shard's backends: shares and active_mean are then
-# over all shards' backends.
+# One sample is a pass over every shard, so keep only shard 0's SAMPLE lines.
 merge_waits() {
   [ "$shards" != 1 ] || return 0
   local i=0 svc
@@ -538,7 +458,6 @@ merge_waits() {
 }
 waits() { until [ -e "$dir/samplers.stop" ]; do sleep 1; [ -e "$dir/samplers.stop" ] || waits_once; done; }
 # time|lease calls|lease total ms|n_dead_tup|n_live_tup|autovacuum_count
-# With two shards, each shard's samples go to trace-<i>.psv.
 trace_once() {
   local q="select to_char(clock_timestamp(), 'HH24:MI:SS'), s.calls, round(s.total::numeric, 1),
               t.n_dead_tup, t.n_live_tup, t.autovacuum_count
@@ -550,18 +469,14 @@ trace_once() {
   local i=0 svc
   for svc in $pg_services; do sql_on "$svc" "$q" >>"$dir/trace-$i.psv" || true; i=$((i + 1)); done
 }
-# The first sample is taken at once, so a run has its starting point and a
-# short run still leaves one row.
 tracer() {
   trace_once
   until [ -e "$dir/samplers.stop" ]; do
     sleep "${TRACE_EVERY:-10}"; [ -e "$dir/samplers.stop" ] || trace_once
   done
 }
-# Every broker's pool counters and confirmation latency histograms, before and
-# after the measured interval, so their deltas leave out the preload and
-# startup. A failed scrape is written down, not skipped: bench_hist.py then
-# rejects the measurement rather than summing fewer brokers.
+# Every broker's pool counters and Ack/Heartbeat histograms. A failed scrape
+# is written down, not skipped, so bench_hist.py rejects the run.
 pool_snapshot() {
   for port in $metrics_ports; do
     metrics="$(curl -sf "http://127.0.0.1:$port/metrics")" || metrics="# scrape failed"
@@ -598,9 +513,7 @@ drain)
   start_workers
   if [ "${PROFILE:-0}" = 1 ]; then profile & profiler=$!; fi
   if [ -n "${WORKER_PPROF:-}" ]; then worker_pprof & pprofer=$!; fi
-  # Progress four times a second, and the rows leased at that moment: at most
-  # the workers' slots, because the broker leases only against credit a worker
-  # sent for a free slot (docs/design/credit-anchored-freshness.md).
+  # Leases can't exceed worker slots: the broker leases only against credit.
   max_leased=0
   deadline=$((SECONDS + 600))
   while :; do
@@ -617,7 +530,6 @@ drain)
   if [ -n "$profiler" ]; then wait "$profiler" || true; fi
   if [ -n "$pprofer" ]; then wait "$pprofer" || true; fi
   if [ -n "${JFR:-}" ]; then
-    # Each recording is written when it ends, JFR seconds after its JVM started.
     until [ $((SECONDS - workers_started)) -ge $((JFR + ${JFR_SETTLE:-5})) ]; do sleep 1; done
     for id in $(worker_ids); do
       name="$(container_name "$id")"
@@ -625,9 +537,8 @@ drain)
       [ -s "$dir/$name.jfr" ] || jfr_missing="${jfr_missing:+$jfr_missing }$name"
     done
   fi
-  # The drain runs from the first lease on any shard to the last completion
-  # on any, on the databases' clocks (one VM's); every job must have completed
-  # on its first lease. Each shard reports jobs|first lease|last finish|retried.
+  # The drain spans the first lease on any shard to the last completion on any.
+  # Each shard reports jobs|first lease|last finish|retried.
   IFS='|' read -r throughput retried origin <<<"$(sql_each "
     select count(*), extract(epoch from min(leased_at)), extract(epoch from max(finished_at)),
            count(*) filter (where attempts > 1)
@@ -636,12 +547,8 @@ drain)
         if ($2 != "" && (lo == "" || $2 + 0 < lo)) lo = $2 + 0
         if ($3 != "" && (hi == "" || $3 + 0 > hi)) hi = $3 + 0 }
       END { printf "%s|%d|%s\n", (hi > lo ? sprintf("%.0f", n / (hi - lo)) : ""), r, (lo == "" ? "" : sprintf("%.6f", lo)) }')"
-  # Completions per tenth of a second from the first lease: how long the
-  # workers take to reach their pace. The first lease is a scalar subquery,
-  # which runs once; as a join, planned on statistics from before the drain
-  # (no completed rows), it became a nested loop that rescanned jobs per job.
-  # With two shards the first lease is every shard's earliest, given to each
-  # shard's query as a number, and their tenths are added.
+  # Completions per tenth of a second from the first lease. Not a join: planned
+  # on pre-drain statistics it becomes a nested loop rescanning jobs per job.
   {
     echo "# tenths of a second since the first lease|jobs completed in it"
     if [ "$shards" = 1 ]; then
@@ -654,8 +561,6 @@ drain)
     fi
   } >"$dir/rate.psv"
   if [ "${WARM_JOBS:-0}" != 0 ]; then
-    # The pace once warm: the jobs that finished after the WARM_JOBS-th
-    # completion, over the time from it to the last.
     warm_throughput="$(sql "select round((count(*) - 1) / nullif(extract(epoch from max(finished_at) - min(finished_at)), 0))
       from (select finished_at from jobs where state = 'completed' order by finished_at offset $((WARM_JOBS - 1))) w")"
   fi
@@ -675,9 +580,7 @@ steady)
     sleep 0.25
   done
   if [ "${WARMUP:-0}" != 0 ]; then
-    # The same load first, under its own run id, so the measured run meets warm
-    # workers: compiled, with pools and connections open. loadgen reads back
-    # only its own run's jobs, and every count below starts after this.
+    # Its own run id: loadgen reads back only its own run's jobs.
     loadgen -broker "$brokers_arg" -rate "${RATE:-1000}" -duration "${WARMUP}s" -run warmup \
       -producers "${PRODUCERS:-8}" -batch "${BATCH:-1}" -work-ms "${WORK_MS:-0}" -payload-bytes "$payload_bytes" \
       -json >"$dir/warmup.json"
@@ -712,8 +615,6 @@ stop_samplers
 merge_waits
 settle_stats
 shard_counters_after="$(shard_counters)"
-# counters.txt is every shard's sum, before and after; with two shards each
-# shard's own pair is in counters-<i>.txt.
 counters_before="$(sum_columns <<<"$shard_counters_before")"
 counters_after="$(sum_columns <<<"$shard_counters_after")"
 # A shard whose snapshot failed makes the sums wrong, not smaller: no row.
@@ -727,9 +628,7 @@ if [ "$shards" != 1 ]; then
   done
 fi
 
-# Every statement counts toward the total, so a share is of all database time
-# in the interval, the harness's own polling included. Per shard with two
-# (statements-<i>.txt): a share is of that shard's time.
+# A share is of all database time on that shard, the harness's polling included.
 statements() { # service
   echo "calls|total_ms|pct_of_total|mean_ms|rows_per_call|blks_per_call|query"
   sql_on "$1" "select calls, round(total_exec_time::numeric),
@@ -741,10 +640,8 @@ statements() { # service
   sql_on "$1" "select 'total|statements=' || count(*) || '|calls=' || sum(calls)
               || '|total_ms=' || round(sum(total_exec_time)::numeric) from pg_stat_statements"
 }
-# Every confirmation statement's exact calls and rows, however small its share
-# of time (statements.txt keeps the 15 most expensive), as kind|calls|rows. A
-# batch statement's rows are the pairs it applied. The one-row statements are
-# its fallbacks with batching on, and every confirmation with it off.
+# Every confirmation statement's calls and rows, as kind|calls|rows. The
+# one-row kinds are fallbacks with batching on, every confirmation with it off.
 confirmations() { # service
   echo "kind|calls|rows"
   sql_on "$1" "select kind, sum(calls), sum(rows) from (
@@ -768,7 +665,6 @@ else
     confirmations "$svc" >"$dir/confirmations-$i.txt"
     i=$((i + 1))
   done
-  # Every shard's confirmations, added up by kind.
   {
     echo "kind|calls|rows"
     for i in $(seq 0 $((shards - 1))); do tail -n +2 "$dir/confirmations-$i.txt"; done |
@@ -777,7 +673,6 @@ else
 fi
 confirm_calls() { awk -F'|' -v k="$1" '$1 == k { print $2; f = 1 } END { if (!f) print 0 }' "$dir/confirmations.txt"; }
 
-# Wait shares are of all active-backend samples; active_mean is per sample.
 awk -F'|' '
   $2 == "SAMPLE" { n++; next }
   NF == 4 { c[$2 "|" $3] += $4; t[$2] += $4; total += $4 }
@@ -790,10 +685,8 @@ wait_value() { awk -F'|' -v k="$1" '$1 == k { print $2 }' "$dir/waits.txt"; }
 type_pct() { awk -F'|' -v k="$1" '$1 == "type" && $2 == k { print $4; f = 1 } END { if (!f) print "0.0" }' "$dir/waits.txt"; }
 samples="$(wait_value samples)"; active_mean="$(wait_value active_mean)"
 on_cpu_pct="$(type_pct CPU)"; lock_pct="$(type_pct Lock)"; lwlock_pct="$(type_pct LWLock)"; io_pct="$(type_pct IO)"
-# The lease statement (internal/store/postgres/lease.go), found by its text:
-# mean ms and blocks per call, rows per call, and every call in the window.
-# Each shard reports its sums (total ms, blocks, rows, calls); they are added
-# before dividing, so the means are over every shard's calls.
+# The lease statement (internal/store/postgres/lease.go), found by its text.
+# Shards' sums are added before dividing, so means are over all calls.
 IFS='|' read -r lease_mean lease_blks lease_rows lease_calls <<<"$(sql_each "
   select coalesce(sum(total_exec_time), 0), coalesce(sum(shared_blks_hit + shared_blks_read), 0),
          coalesce(sum(rows), 0), coalesce(sum(calls), 0)
@@ -801,11 +694,9 @@ IFS='|' read -r lease_mean lease_blks lease_rows lease_calls <<<"$(sql_each "
   where ltrim(regexp_replace(query, '\s+', ' ', 'g')) like 'with next as%'" | awk -F'|' '
     { t += $1; b += $2; r += $3; c += $4 }
     END { if (c > 0) printf "%.3f|%.1f|%.2f|%d\n", t / c, b / c, r / c, c; else print "|||0" }')"
-# Lease calls per completed job, empty leases included: H1's "the thing to
-# measure" (docs/scaling.md), and H6's mechanism.
+# Lease calls per completed job, empty leases included (docs/scaling.md).
 lease_calls_per_job="$(awk -v c="${lease_calls:-0}" -v n="$completed" 'BEGIN { if (n < 1) n = 1; printf "%.3f", c / n }')"
-# Mean CPU per role, in percent of one core, added over its containers (both
-# shards' for postgres).
+# Mean CPU per role, in percent of one core, summed over its containers.
 cpu() { awk -F, -v re="$1" '$1 ~ re { gsub("%", "", $2); s[$1] += $2; n[$1]++ }
   END { t = 0; for (c in s) t += s[c] / n[c]; printf "%.0f", t }' "$dir/stats.csv"; }
 pg_cpu="$(cpu 'postgres')"; broker_cpu="$(cpu 'broker')"; worker_cpu="$(cpu 'worker')"
@@ -837,12 +728,10 @@ hist="$(python3 scripts/bench_hist.py "$dir/rpc.txt" Ack 2>&1)" || reject "$hist
 read -r ack_calls ack_p99 <<<"$hist"
 hist="$(python3 scripts/bench_hist.py "$dir/rpc.txt" Heartbeat 2>&1)" || reject "$hist"
 read -r heartbeat_calls heartbeat_p99 <<<"$hist"
-# Every drained job was acked at least once, so fewer Ack calls than jobs
-# means some broker's calls went uncounted.
+# Fewer Ack calls than drained jobs means some broker's calls went uncounted.
 if [ "$scenario" = drain ] && [ "$ack_calls" -lt "$jobs" ]; then
   reject "the Ack histograms saw $ack_calls calls for $jobs jobs"
 fi
-# The workers: their logs, how they ran, and what they cost.
 for id in $(worker_ids); do
   name="$(container_name "$id")"
   docker logs "$id" >"$dir/$name.stdout" 2>"$dir/$name.stderr" || true
@@ -865,9 +754,8 @@ if [ "$scenario" = drain ] && [ "$max_leased" -gt $((workers * concurrency)) ]; 
   reject "$max_leased rows were leased at once, more than the workers' $((workers * concurrency)) slots"
 fi
 [ -z "$jfr_missing" ] || reject "no JFR recording from $jfr_missing"
-# Batch size as submitted: confirmation RPCs per batch statement (a batch's
-# rows are only what it applied). Fallback share: one-row statements per RPC.
-# Both per kind, and blank when no batch statement ran, as with batching off.
+# Batch size: RPCs per batch statement. Fallback share: one-row statements per
+# RPC. Blank when no batch statement ran.
 batch_stats() { # RPC calls, batch statements, one-row statements
   awk -v r="$1" -v b="$2" -v o="$3" 'BEGIN { if (b > 0 && r > 0) printf "%.1f %.1f\n", r / b, 100 * o / r; else print "- -" }'
 }

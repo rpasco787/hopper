@@ -7,8 +7,7 @@ metadata:
     {{- include "hopper.labels" (dict "root" . "component" "postgres") | nindent 4 }}
 spec:
   serviceName: {{ include "hopper.fullname" . }}-postgres
-  {{- /* One pod per shard: each has its own volume, so its own initdb and
-         database. Pod i is shard i, reached through Service <name>-postgres-<i>. */}}
+  {{- /* Pod i is shard i, with its own volume and database. */}}
   replicas: {{ include "hopper.shards" . }}
   selector:
     matchLabels:

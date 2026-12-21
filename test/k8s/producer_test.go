@@ -16,7 +16,6 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// Bounds on the producer.
 const (
 	producerSenders = 16              // calls in flight at most
 	producerCall    = 2 * time.Second // one Enqueue; a call unanswered by then is in doubt
@@ -31,12 +30,9 @@ type call struct {
 	code       string    // the status code, when not ok
 }
 
-// producer enqueues keyed sleep jobs, one Enqueue call per job, at a steady
-// total rate, and records every call. A failed call is in doubt: its insert
-// may have committed. It is retried under the same key until a call is
-// answered, so a retry finds the committed job, deduplicated, rather than
-// inserting another (docs/semantics.md §8). Stopping abandons the keys in
-// flight, which were never acknowledged.
+// producer enqueues keyed sleep jobs at a steady rate and records every call.
+// A failed call may have committed, so it is retried under the same key until
+// answered, deduplicating rather than inserting twice (docs/semantics.md §8).
 type producer struct {
 	cl      *client.Client
 	payload json.RawMessage
@@ -108,8 +104,7 @@ func (p *producer) produce(ctx context.Context, key string) {
 	}
 }
 
-// stop ends production and waits for every call to return. A second call is
-// harmless.
+// stop ends production and waits for every call. Safe to call twice.
 func (p *producer) stop() {
 	p.cancel()
 	p.wg.Wait()
@@ -131,11 +126,9 @@ func (p *producer) ackedCount() int {
 	return n
 }
 
-// recovery is the first failed call after t, and the end of the first
-// answered call that began after that failure: how long producers could not
-// enqueue. A call answered just after the first failure but begun before it
-// may have been served by the old primary, so it doesn't count. Either is zero
-// until it happens.
+// recovery returns the first failed call after t and the end of the first
+// answered call begun after it (one begun before may have hit the old primary).
+// Either is zero until it happens.
 func (p *producer) recovery(t time.Time) (firstFailure, firstAck time.Time) {
 	calls := p.snapshot()
 	for _, c := range calls {
@@ -154,8 +147,6 @@ func (p *producer) recovery(t time.Time) (firstFailure, firstAck time.Time) {
 	return
 }
 
-// awaitRecovery waits until producers have failed after t and been answered
-// again.
 func (p *producer) awaitRecovery(t time.Time, timeout time.Duration) (firstFailure, firstAck time.Time, ok bool) {
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		if f, a := p.recovery(t); !a.IsZero() {
@@ -166,7 +157,6 @@ func (p *producer) awaitRecovery(t time.Time, timeout time.Duration) (firstFailu
 	return f, a, false
 }
 
-// produced is what the producer recorded, for the proof's checks.
 type produced struct {
 	acked      []accounting.Acknowledged
 	fresh      map[uuid.UUID]bool // jobs some call acknowledged as newly inserted
@@ -176,8 +166,7 @@ type produced struct {
 	windowDups int                // of those, answered as deduplicated
 }
 
-// results summarizes every call. The window, when not zero, is the
-// replication pause: from its start to the crash.
+// results summarizes every call; the window, if set, is the replication pause.
 func (p *producer) results(from, to time.Time) produced {
 	r := produced{fresh: map[uuid.UUID]bool{}, failed: map[string]int{}}
 	for _, c := range p.snapshot() {
@@ -201,8 +190,7 @@ func (p *producer) results(from, to time.Time) produced {
 	return r
 }
 
-// answeredBetween counts the calls answered in (from, to], and of those the
-// ones answered as deduplicated.
+// answeredBetween counts calls answered in (from, to] and the deduplicated ones.
 func (p *producer) answeredBetween(from, to time.Time) (answered, dedup int) {
 	for _, c := range p.snapshot() {
 		if c.ok && c.end.After(from) && !c.end.After(to) {

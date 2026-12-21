@@ -10,19 +10,16 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// produce runs the producers to completion and returns the ids of every job
-// the brokers confirmed. The first failed call stops every producer: a run
-// with errors is not a result, and loadgen never retries, because a call
-// without idempotency keys may have committed before it failed.
+// produce runs the producers and returns the ids the brokers confirmed. The
+// first failed call stops every producer; loadgen never retries, since a
+// keyless call may have committed before it failed.
 func produce(ctx context.Context, cfg config, clients []api, rep *Report) map[string]struct{} {
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	body := payload(cfg.workMs, cfg.payloadBytes)
-	// interval is how far apart one producer's calls are due. Each call
-	// carries batch jobs and producers share the rate, so together they offer
-	// exactly cfg.rate jobs a second.
+	// interval spaces one producer's calls so all together offer cfg.rate.
 	var interval time.Duration
 	if cfg.rate > 0 {
 		interval = time.Duration(float64(time.Second) * float64(cfg.producers*cfg.batch) / cfg.rate)
@@ -57,8 +54,7 @@ func produce(ctx context.Context, cfg config, clients []api, rep *Report) map[st
 			defer wg.Done()
 			r := &results[p]
 			c := clients[p%len(clients)]
-			// Producers are staggered across one interval, so an offered rate
-			// arrives as a steady stream rather than in bursts of producers.
+			// Stagger producers across one interval to avoid bursts.
 			offset := interval * time.Duration(p) / time.Duration(cfg.producers)
 			for k := 0; ctx.Err() == nil; k++ {
 				due := start.Add(offset + time.Duration(k)*interval)
@@ -144,8 +140,7 @@ func produce(ctx context.Context, cfg config, clients []api, rep *Report) map[st
 	return ids
 }
 
-// call makes one Enqueue or EnqueueBatch and returns the ids the broker
-// confirmed. Keys, when asked for, are unique per job within the run.
+// call makes one Enqueue or EnqueueBatch and returns the confirmed ids.
 func call(ctx context.Context, cfg config, c api, body []byte, producer, k, size int) ([]string, error) {
 	specs := make([]*hopperv1.JobSpec, size)
 	for i := range specs {

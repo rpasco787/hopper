@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * The client against a real broker with the Java example worker serving it
- * (scripts/java-smoke.sh worker-smoke, Task 20). Skipped unless -PsmokeBroker is set.
+ * The client against a real broker served by the Java example worker
+ * (scripts/java-smoke.sh worker-smoke). Skipped unless -PsmokeBroker is set.
  */
 @Tag("compose")
 class ComposeWorkerSmokeTest {
@@ -39,7 +39,6 @@ class ComposeWorkerSmokeTest {
         }
     }
 
-    /** Polls getJob every 100 ms until the job is in state, for at most limit. */
     private void awaitState(UUID id, JobState state, Duration limit) throws InterruptedException {
         long end = System.nanoTime() + limit.toNanos();
         JobState last = null;
@@ -67,12 +66,9 @@ class ComposeWorkerSmokeTest {
         JobResult job = client.enqueue(NewJob.builder("sleep").payloadJson("{\"ms\":20000}")
                 .idempotencyKey(prefix + "-cancel").build());
         awaitState(job.id(), JobState.LEASED, Duration.ofSeconds(30));
-        // LEASED is committed before the worker has the delivery, and a delivery on an idle
-        // stream takes the ownership check first. Cancelled now, the check refuses it and the
-        // handler never runs (the first cancel run of 2026-11-23: cancelled 15.7 ms after the
-        // lease, refused 64 ms after it). This test is the running case, so the cancel waits
-        // until the handler has started (24-64 ms on this stack) and lands well before the
-        // first renewal, G/3 = 10 s after the start, which is then what learns of it.
+        // LEASED commits before the worker gets the delivery; cancelling now would have the
+        // ownership check refuse it before the handler runs. Wait until the handler has
+        // started, well before the first renewal (G/3 = 10 s), which then learns of the cancel.
         Thread.sleep(2_000);
         CancelResult cancelled = client.cancel(job.id());
         assertEquals(JobState.CANCELLED, cancelled.state());

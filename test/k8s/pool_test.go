@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPoolWhileSummarizesThePause needs no cluster.
+// TestPoolWhileSummarizesThePause checks poolWhile; it needs no cluster.
 func TestPoolWhileSummarizesThePause(t *testing.T) {
 	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
 	samples := []poolSample{
@@ -34,8 +34,7 @@ func TestPoolWhileSummarizesThePause(t *testing.T) {
 	require.InDelta(t, 0, wait["b2"], 1e-9)
 }
 
-// poolSample is one broker's PostgreSQL pool, read from its metrics
-// (internal/metrics/pool.go).
+// poolSample is one broker's PostgreSQL pool metrics (internal/metrics/pool.go).
 type poolSample struct {
 	At       time.Time `json:"at"`
 	Pod      string    `json:"pod"`
@@ -45,9 +44,8 @@ type poolSample struct {
 	Err      string    `json:"err,omitempty"`
 }
 
-// samplePools reads every broker's pool through the API server's pod proxy,
-// every interval, until the function it returns is called, which returns the
-// samples. It never fails the test: it runs on its own goroutine.
+// samplePools polls every broker's pool until the returned func is called,
+// which returns the samples. It never fails the test (it runs off-goroutine).
 func samplePools(c *cluster, pods []string, interval time.Duration) func() []poolSample {
 	var (
 		mu      sync.Mutex
@@ -83,7 +81,6 @@ func samplePools(c *cluster, pods []string, interval time.Duration) func() []poo
 	}
 }
 
-// readPool reads one broker's pool metrics.
 func readPool(ctx context.Context, c *cluster, pod string) poolSample {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -114,10 +111,9 @@ func readPool(ctx context.Context, c *cluster, pod string) poolSample {
 	return s
 }
 
-// poolWhile summarizes each broker's pool over (from, to]: the share of its
-// samples that found every connection acquired, and the seconds acquires
-// spent waiting for a connection, counted from its last sample at or before
-// from.
+// poolWhile summarizes each broker's pool over (from, to]: the share of
+// samples with every connection acquired, and the acquire wait seconds since
+// its last sample at or before from.
 func poolWhile(samples []poolSample, from, to time.Time) (full, wait map[string]float64) {
 	samples = slices.Clone(samples)
 	slices.SortFunc(samples, func(a, b poolSample) int { return a.At.Compare(b.At) })

@@ -36,8 +36,7 @@ public interface JobSpecOrBuilder extends
 
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -46,8 +45,7 @@ public interface JobSpecOrBuilder extends
   boolean hasRunAt();
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -56,8 +54,7 @@ public interface JobSpecOrBuilder extends
   com.google.protobuf.Timestamp getRunAt();
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>

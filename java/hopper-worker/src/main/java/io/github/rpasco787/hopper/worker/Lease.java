@@ -4,11 +4,9 @@ import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * The SDK's synchronized view of one delivery's ownership (worker/heartbeat.go lease). The
- * deadline is what the SDK believes it may still safely work until, on its own monotonic clock;
- * the store's (id, lease_id) guard is what actually decides. Ended is terminal, forever: no late
- * response may revive a delivery the SDK has stopped working on. Instants compare only by
- * subtraction. A lease never established has a deadline in the past, as Go's zero time is.
+ * The SDK's view of one delivery's ownership: a local deadline (the store's (id, lease_id)
+ * guard is what actually decides). Ended is terminal: no late response may revive it.
+ * A lease never established counts as expired.
  */
 final class Lease {
     record Ended(StopReason reason, String detail) {}
@@ -34,10 +32,8 @@ final class Lease {
     }
 
     /**
-     * Moves the deadline forward after a successful renewal. Refuses a lease already ended, a
-     * lease whose deadline has passed (which it ends LEASE_EXPIRED: a renewal can't revive what
-     * the SDK stopped trusting), and a response whose own deadline is already spent (which leaves
-     * the older, live deadline in place). live() tells the cases apart.
+     * Applies a renewal. Refuses if ended, if the deadline has passed (ending it LEASE_EXPIRED),
+     * or if newDeadline is already spent (keeping the old one); live() tells these apart.
      */
     boolean extend(long newDeadline, long now) {
         lock.lock();
@@ -105,7 +101,6 @@ final class Lease {
         }
     }
 
-    /** now is strictly before the deadline; never true before a deadline was established. */
     private boolean before(long now, long d) {
         return established && now - d < 0;
     }

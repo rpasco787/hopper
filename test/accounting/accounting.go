@@ -1,8 +1,5 @@
-// Package accounting reconciles what workers logged about each job with what
-// the database recorded, and says whether a run executed every job exactly
-// once. It is the evidence behind "zero duplicate executions"
-// (docs/semantics.md §11, §15). It reads only log text and rows, so the same
-// check serves kind, Compose and in-process runs.
+// Package accounting reconciles worker logs with database rows to check that
+// a run executed every job exactly once (docs/semantics.md §11, §15).
 package accounting
 
 import (
@@ -17,9 +14,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// Messages this package reads, from worker/execute.go, worker/lifecycle.go and
-// cmd/worker. If one is renamed, completed jobs show up as never started and
-// the run fails, so a drifted name cannot let a run pass.
+// Log messages from worker/ and cmd/worker. A renamed message makes the run
+// fail (jobs look never started), never pass.
 const (
 	msgWorkerStarting  = "worker starting"
 	msgJobStarted      = "job started"
@@ -31,11 +27,8 @@ const (
 	msgWorkerStopped   = "worker stopped"
 )
 
-// lossMessages are the SDK's own records of giving up a delivery: its lease
-// was refused, ran out, or outlived the worker's drain. Each line carries the
-// delivery's lease_id (worker/heartbeat.go, worker/confirm.go,
-// worker/execute.go). A renamed message leaves a repeat unexplained, so the run
-// fails rather than passing on a drifted name.
+// lossMessages are the worker's records of giving up a lease; each carries the
+// lease_id. A renamed message leaves a repeat unexplained, so the run fails.
 var lossMessages = map[string]bool{
 	"lease expired locally; cancelling the handler":                      true,
 	"heartbeat rejected; cancelling the handler":                         true,
@@ -51,19 +44,17 @@ type Row struct {
 	ID       uuid.UUID
 	State    string // jobs.state
 	Attempts int
-	// LeaseID is jobs.lease_id: the last lease granted, which for a completed
-	// job is the one that completed it. uuid.Nil when never leased, or when
-	// the caller did not load it; AttemptProblems needs it.
+	// LeaseID is the last lease granted (for a completed job, the one that
+	// completed it). uuid.Nil if never leased or not loaded; AttemptProblems needs it.
 	LeaseID uuid.UUID
-	// LastError is jobs.last_error; empty when null. The conformance judges read it.
+	// LastError is jobs.last_error; empty when null.
 	LastError string
 }
 
 // Line holds the fields of a worker's JSON log line that accounting reads.
 type Line struct {
-	// Time is when the line was logged. It orders events across pods, which
-	// is sound when they share a clock, as Compose containers on one Docker
-	// VM and pods on one kind node do.
+	// Time orders events across pods, which assumes they share a clock (true
+	// for one Docker VM or one kind node).
 	Time            time.Time `json:"time"`
 	Msg             string    `json:"msg"`
 	JobID           string    `json:"job_id"`
@@ -86,8 +77,8 @@ type Line struct {
 type Log struct {
 	Pod   string
 	Lines []Line
-	// Unparsed counts non-blank lines that were not JSON log records.
-	// cmd/worker writes those to stderr only when it exits with an error.
+	// Unparsed counts non-blank, non-JSON lines; cmd/worker writes those only
+	// when it exits with an error.
 	Unparsed int
 }
 
@@ -96,17 +87,13 @@ func Parse(pod string, r io.Reader) (Log, error) {
 	return ParseFiltered(pod, r, nil)
 }
 
-// ParseFiltered is Parse holding only the lines about jobs keep accepts,
-// and every line about no job, so a run reconciled a chunk of jobs at a time
-// holds one chunk's lines rather than every chunk's. Reconcile reads the
-// dropped lines for one thing only: each line dates its process's last line,
-// which decides whether a kill explains a repeat (CauseKilled). So a run of
-// dropped lines is held as one line with no message, carrying the time of the
-// run's last dated line, and Reconcile over the kept jobs' rows reports
-// exactly what it would over Parse's lines. A nil keep keeps every line.
+// ParseFiltered is Parse keeping only lines about jobs keep accepts, plus
+// lines about no job. Each run of dropped lines becomes one empty line with
+// the run's last time, since Reconcile still needs process last-line times
+// (CauseKilled); so Reconcile on the kept rows matches Parse. A nil keep keeps all.
 func ParseFiltered(pod string, r io.Reader, keep func(jobID string) bool) (Log, error) {
 	l := Log{Pod: pod}
-	dropping := false // the last line held stands for dropped lines
+	dropping := false
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -143,57 +130,47 @@ type Shutdown struct {
 	DeadlineReached bool
 }
 
-// Extra is a completed job with lost leases: leased more than once, or logged
-// as nacked unstarted. Its final lease completed it, so each of the
-// Attempts-1 earlier leases was lost to a delivery nacked unstarted during
-// shutdown (logged), a handler that started and did not complete it (logged,
-// and a duplicate start), or a delivery the worker never received, whose
-// lease the reaper took back (logged nowhere). The first and last are
-// redeliveries, not duplicate executions (§11.5).
+// Extra is a completed job with lost leases. Each of its Attempts-1 earlier
+// leases was nacked unstarted, restarted a handler, or never reached the
+// worker (reaped, unlogged). Only restarts are duplicate executions (§11.5).
 type Extra struct {
 	ID             uuid.UUID
 	Attempts       int
 	UnstartedNacks int
-	// Restarted counts the earlier leases whose handler started: every start
-	// of the job's handler but one.
+	// Restarted counts handler starts beyond the first.
 	Restarted int
-	// NeverReceived is Attempts-1-UnstartedNacks-Restarted: the lost leases no
-	// log line explains, which are deliveries the worker never received. It
-	// is inferred, not measured. Below zero, the log and the row disagree.
+	// NeverReceived is Attempts-1-UnstartedNacks-Restarted, inferred not
+	// measured. Below zero, the log and the row disagree.
 	NeverReceived int
 }
 
-// Process is one worker process in a pod's log. A pod logs several when its
-// container is started again in place, as the chaos suite does after killing
-// it: each "worker starting" line begins a process. Lines before the first
-// belong to process 0, one that started before the capture did.
+// Process is one worker process in a pod's log; each "worker starting" line
+// begins one (a pod restarted in place logs several). Lines before the first
+// belong to process 0, started before the capture.
 type Process struct {
 	Pod    string
 	N      int
 	Starts int // handler starts it logged for the run's jobs
-	// Interrupted counts those whose handler it never logged finishing.
+	// Interrupted counts starts never logged finishing.
 	Interrupted int
 	Stopped     bool // logged "worker stopped"
-	// Cut is a process that ended without a clean stop, followed by another
-	// process in the same pod: one that was killed, or crashed.
+	// Cut: ended without a clean stop and another process followed in the pod
+	// (killed or crashed).
 	Cut bool
-	// Last is when it logged its last line. A cut process was killed after
-	// Last and before the pod's next process logged its first line.
+	// Last is when it logged its last line; a cut process died after Last.
 	Last time.Time
 }
 
-// Repeat is a handler start under a lease that did not complete its job: the
-// job completed under a later lease. Cause is what the run shows about why,
-// or empty when nothing does, which AttemptProblems reports.
+// Repeat is a handler start under a lease that did not complete its job.
+// Cause is empty when nothing in the run explains it.
 type Repeat struct {
 	ID      uuid.UUID
 	LeaseID string
 	Pod     string
 	Process int // Process.N
 	Cause   string
-	// StartedAt is when this lease's handler started; NextStartedAt is when
-	// the job's handler next started, under any lease. Zero when the log
-	// carries no times.
+	// StartedAt is this lease's start; NextStartedAt the job's next start
+	// under any lease. Zero when the log has no times.
 	StartedAt, NextStartedAt time.Time
 }
 
@@ -201,15 +178,11 @@ type Repeat struct {
 const (
 	CauseNacked = "nacked" // its handler failed and the worker nacked it: an ordinary retry
 	CauseLost   = "lost"   // the worker logged giving the lease up (lossMessages)
-	// CauseKilled: its process was cut before confirming it, and the job's
-	// handler started again only after that process's last line, so the kill
-	// came first. A lease the reaper took back while its process still ran,
-	// and that a later kill merely ended, is not explained by the kill.
+	// CauseKilled: its process was cut, and the job started again only after
+	// that process's last line, so the kill came first.
 	CauseKilled = "killed"
-	// CauseAcked: the worker logged this lease's ack confirmed, yet the job
-	// ran again. Only a lost commit explains it, which synchronous
-	// replication rules out, so AttemptProblems still reports it; the cause
-	// lets a run where commits may be lost count it.
+	// CauseAcked: acked, yet ran again; only a lost commit explains it, so
+	// AttemptProblems still reports it.
 	CauseAcked = "acked"
 )
 
@@ -220,26 +193,22 @@ type Report struct {
 	NeverStarted    []uuid.UUID       // completed with no captured start
 	Unfinished      []Row
 	Extras          []Extra
-	// Sums over Extras. len(Extras) counts redelivered jobs; ExtraLeases
-	// counts lost leases, of which Restarted started a handler again and the
-	// rest (UnstartedNacks + NeverReceived) are redeliveries.
+	// Sums over Extras.
 	ExtraLeases, UnstartedNacks, Restarted, NeverReceived int
 	Shutdowns                                             []Shutdown
 	Unparsed                                              map[string]int // pod -> non-JSON lines
 	Processes                                             []Process
 	Repeats                                               []Repeat
 
-	// leaseProblems are the per-lease violations AttemptProblems reports.
+	// leaseProblems are reported by AttemptProblems.
 	leaseProblems []string
 }
 
-// leaseKey names one delivery: a job under one of its leases.
 type leaseKey struct {
 	job   uuid.UUID
 	lease string
 }
 
-// leaseSeen is what the logs say about one delivery whose handler started.
 type leaseSeen struct {
 	starts                        int
 	process                       int       // index into Report.Processes of its first start
@@ -247,8 +216,8 @@ type leaseSeen struct {
 	finished, acked, nacked, lost bool
 }
 
-// Reconcile matches the run's rows against every pod's log. Lines about jobs
-// outside rows (cron ticks, smoke checks) are ignored.
+// Reconcile matches the run's rows against every pod's log, ignoring lines
+// about jobs not in rows.
 func Reconcile(rows []Row, logs []Log) Report {
 	inRun := make(map[uuid.UUID]bool, len(rows))
 	for _, r := range rows {
@@ -334,8 +303,6 @@ func Reconcile(rows []Row, logs []Log) Report {
 		if sd != nil {
 			rep.Shutdowns = append(rep.Shutdowns, *sd)
 		}
-		// Every process but the pod's last was followed by another; one that
-		// did not stop cleanly first was cut short.
 		for i := first; i < len(rep.Processes)-1; i++ {
 			rep.Processes[i].Cut = !rep.Processes[i].Stopped
 		}
@@ -372,8 +339,6 @@ func Reconcile(rows []Row, logs []Log) Report {
 	return rep
 }
 
-// judgeLeases records the per-lease violations and the repeats of one
-// completed job.
 func (rep *Report) judgeLeases(r Row, started []string, leases map[leaseKey]*leaseSeen) {
 	if r.LeaseID == uuid.Nil {
 		rep.leaseProblems = append(rep.leaseProblems,
@@ -429,8 +394,6 @@ func (rep *Report) judgeLeases(r Row, started []string, leases map[leaseKey]*lea
 	}
 }
 
-// nextStart is when the job's handler first started after `after`, under any
-// of its leases: zero when that is unknown.
 func nextStart(id uuid.UUID, after time.Time, started []string, leases map[leaseKey]*leaseSeen) time.Time {
 	var next time.Time
 	if after.IsZero() {
@@ -456,11 +419,8 @@ func (r Report) Problems() []string {
 	return p
 }
 
-// ExecutionProblems is Problems without its demand that some worker was shut
-// down while a handler ran. It judges runs whose shutdowns may all find their
-// workers idle, such as an autoscaler removing workers after a drain: every
-// job must still execute exactly once, and every worker that shut down must
-// stop cleanly.
+// ExecutionProblems is Problems without requiring a shutdown mid-handler, for
+// runs whose shutdowns may all find workers idle (e.g. autoscaler scale-down).
 func (r Report) ExecutionProblems() []string {
 	p := r.commonProblems()
 	for id, n := range r.Duplicated {
@@ -470,22 +430,17 @@ func (r Report) ExecutionProblems() []string {
 	return p
 }
 
-// AttemptProblems judges a run in which processes may die without draining,
-// such as workers killed with SIGKILL. A job's handler may start more than
-// once, but only as attempt accounting allows: each lease starts at most one
-// handler, the row counts every lease that started one, the lease that
-// completed the job started a handler, no acked lease is followed by another,
-// and every other start is explained by a nack, the worker's own record of
-// losing the lease, or a kill that came before the job started again
-// (Repeats). Every ExecutionProblems check except the one against duplicate
-// starts still applies. The rows must carry LeaseID, and the logs times.
+// AttemptProblems judges a run where processes may be SIGKILLed: repeat starts
+// are allowed if each lease starts at most one handler, attempts cover every
+// started lease, no acked lease is followed by another, and each non-final
+// start is explained by a nack, a logged lease loss or an earlier kill.
+// Rows need LeaseID and logs need times.
 func (r Report) AttemptProblems() []string {
 	p := append(r.commonProblems(), r.leaseProblems...)
 	slices.Sort(p)
 	return p
 }
 
-// commonProblems are the checks ExecutionProblems and AttemptProblems share.
 func (r Report) commonProblems() []string {
 	var p []string
 	for _, id := range r.NeverStarted {
@@ -514,8 +469,6 @@ func (r Report) commonProblems() []string {
 	return p
 }
 
-// shutDownMidHandler reports whether some worker began its drain with a
-// handler running, which is what makes a run evidence of graceful shutdown.
 func (r Report) shutDownMidHandler() bool {
 	for _, s := range r.Shutdowns {
 		if s.RunningHandlers > 0 {

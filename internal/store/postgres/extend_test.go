@@ -39,9 +39,7 @@ func TestExtendLeaseRejectsNonPositiveDuration(t *testing.T) {
 	require.WithinDuration(t, *j.LeaseExpires, *got.LeaseExpires, time.Millisecond, "rejected call must not touch the row")
 }
 
-// TestExtendLeaseMissClassification walks the docs/semantics.md §5 table for
-// the heartbeat path. Unlike Ack and Nack there is no "already applied" row:
-// every miss is a lost lease or a cancellation.
+// Every heartbeat miss is a lost lease or a cancellation.
 func TestExtendLeaseMissClassification(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -51,7 +49,7 @@ func TestExtendLeaseMissClassification(t *testing.T) {
 	forceState(t, j.ID, store.StateScheduled)
 	require.ErrorIs(t, s.ExtendLease(ctx, j.ID, *j.LeaseID, time.Minute), store.ErrLeaseLost)
 
-	// Already acked under our lease: the job is finished, the lease is gone.
+	// Already acked.
 	j = leaseOne(t, ctx, s, "q2", "w")
 	require.NoError(t, s.Ack(ctx, j.ID, *j.LeaseID))
 	require.ErrorIs(t, s.ExtendLease(ctx, j.ID, *j.LeaseID, time.Minute), store.ErrLeaseLost)

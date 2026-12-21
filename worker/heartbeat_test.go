@@ -12,8 +12,7 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// hb is a heartbeat under test, with the delivery it owns and a channel
-// carrying whatever it reports to the handler.
+// hb is a heartbeat under test; lost receives what it reports to the handler.
 type hb struct {
 	h    *heartbeat
 	d    *delivery
@@ -71,8 +70,7 @@ func TestAcquisitionSpendsOneHeartbeatAndEstablishesADeadline(t *testing.T) {
 
 func TestRenewalUsesTheBrokerSGrantNotTheRequest(t *testing.T) {
 	f := startFake(t)
-	// The broker granted 400ms although nothing was requested. Renewal has to
-	// pace off the grant: it is the only evidence of what the broker chose.
+	// The broker granted 400ms although nothing was requested.
 	x := newHB(t, f, 400*time.Millisecond)
 	require.NoError(t, x.h.acquire(x.d.acquisitionBudget()))
 
@@ -87,8 +85,7 @@ func TestPeriodicRenewalKeepsAHandlerAliveAcrossSeveralGrants(t *testing.T) {
 	require.NoError(t, x.h.acquire(x.d.acquisitionBudget()))
 	x.h.start()
 
-	// Four grants' worth of handler. Renewal targets a third of the grant, so
-	// the lease should never come close to running out.
+	// Four grants' worth of handler.
 	select {
 	case err := <-x.lost:
 		t.Fatalf("the lease was lost while renewal was healthy: %v", err)
@@ -244,9 +241,7 @@ func TestExpiryIsIndependentOfHeartbeatProgress(t *testing.T) {
 	require.NoError(t, x.h.acquire(x.d.acquisitionBudget()))
 	deadline, _ := x.h.lease.state()
 
-	// From here every heartbeat stalls until its own RPC deadline. If expiry
-	// depended on an RPC returning, the handler would run on past a lease the
-	// reaper is already free to take back.
+	// From here every heartbeat stalls until its own RPC deadline.
 	g := newGate(t)
 	f.set(func() {
 		f.onHeartbeat = func(ctx context.Context, _ *hopperv1.HeartbeatRequest) error {
@@ -278,8 +273,7 @@ func TestRenewalCancelsHandlerWhenItObservesAnExpiredLease(t *testing.T) {
 func TestStopDuringABlockedRenewalIsPromptAndNotARejection(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)
-	// A long grant means a long renewal interval, so the stalled RPC would
-	// otherwise sit there for ten seconds.
+	// Acquire on a long grant so the lease deadline stays far off.
 	x := newHB(t, f, 30*time.Second)
 	require.NoError(t, x.h.acquire(x.d.acquisitionBudget()))
 
@@ -320,8 +314,7 @@ func TestLeaseTransitions(t *testing.T) {
 		l.establish(old)
 		require.True(t, l.extend(now.Add(time.Second), now))
 
-		// The wakeup armed for the old deadline fires. It must look at the
-		// deadline as it is now, not the one it was scheduled against.
+		// The wakeup armed for the old deadline fires.
 		require.False(t, l.expireIfPast(old), "the lease was renewed under it")
 		require.True(t, l.live())
 	})

@@ -8,11 +8,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * A well-formed leased row, the port of worker/fake_test.go's {@code fixture}.
- * Tests change the fields they care about, so a malformed-delivery case says
- * exactly what is wrong with it.
- */
+/** A well-formed leased row (port of worker/fake_test.go's {@code fixture}); tests change only the fields they test. */
 public final class Fixture {
     private UUID id = UUID.randomUUID();
     private UUID leaseId = UUID.randomUUID();

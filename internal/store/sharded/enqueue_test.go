@@ -40,10 +40,8 @@ func TestUnkeyedEnqueueRotates(t *testing.T) {
 	}
 }
 
-// TestUnkeyedEnqueueRotatesBetweenOtherCalls: a broker announces after each
-// enqueue and polls leases between them. Those calls must not move the
-// enqueue rotation, or every unkeyed job could land on one shard: with N
-// shards and N calls per enqueue, each enqueue would start where the last did.
+// TestUnkeyedEnqueueRotatesBetweenOtherCalls: announce and lease calls between
+// enqueues must not move the enqueue rotation.
 func TestUnkeyedEnqueueRotatesBetweenOtherCalls(t *testing.T) {
 	s, _ := newSharded(t)
 	for range 300 {

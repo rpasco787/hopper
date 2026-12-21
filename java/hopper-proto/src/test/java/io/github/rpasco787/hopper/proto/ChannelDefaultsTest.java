@@ -27,11 +27,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
-/**
- * The channel defaults are the one copy of what client/client.go:46-86 and
- * worker/worker.go:318-351 each keep, so the producer client and the worker SDK
- * cannot drift apart.
- */
+/** The channel defaults match Go's client and worker dial options. */
 class ChannelDefaultsTest {
     /** A channel builder that remembers what it was asked, and builds nothing. */
     static final class Recording extends ForwardingChannelBuilder2<Recording> {
@@ -162,11 +158,7 @@ class ChannelDefaultsTest {
         }
     }
 
-    /**
-     * Port of client_test.go:255 TestDialSpreadsCallsAcrossEveryResolvedBroker:
-     * a name that resolves to two brokers must spread unary calls over both,
-     * which only happens if round_robin is the default policy.
-     */
+    /** Port of TestDialSpreadsCallsAcrossEveryResolvedBroker: proves round_robin is the default. */
     @Test
     void aNameThatResolvesToTwoBrokersSpreadsUnaryCallsAcrossBoth() throws Exception {
         try (FakeBroker first = FakeBroker.startOnLoopback();

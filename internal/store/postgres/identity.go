@@ -10,9 +10,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// ShardMismatchError means a database already records itself as a different
-// shard, or as part of a different count, than the broker was configured to
-// use it as.
+// ShardMismatchError means a database already records a different shard
+// number or count than the broker was configured with.
 type ShardMismatchError struct {
 	Shard, Shards         int // this broker's configuration
 	HeldShard, HeldShards int // what the database recorded first
@@ -24,13 +23,9 @@ func (e *ShardMismatchError) Error() string {
 		e.HeldShard, e.HeldShards, e.Shard, e.Shards)
 }
 
-// ClaimShard records this database as shard of shards if it records nothing
-// yet, and otherwise checks that it records the same. cmd/broker calls it for
-// every database before serving.
-//
-// Two statements, for the reason Enqueue's lookup is a second statement: a
-// select in the insert's own statement would share its snapshot, taken before
-// a concurrent claimer committed, and find nothing.
+// ClaimShard records this database as shard of shards, or checks that it
+// already does. Two statements: a select in the insert's snapshot could miss a
+// concurrent claimer's commit.
 func (s *Store) ClaimShard(ctx context.Context, shard, shards int) error {
 	if shards < 1 || shards > store.MaxShards || shard < 0 || shard >= shards {
 		return fmt.Errorf("store: claim shard: %d of %d is not a shard", shard, shards)
@@ -53,9 +48,7 @@ func (s *Store) ClaimShard(ctx context.Context, shard, shards int) error {
 	return nil
 }
 
-// AppliedMigrations lists the migrations recorded in schema_migrations, in
-// order. cmd/broker compares the lists across shards after migrating them,
-// so a schema that differs between shards stops the broker from serving.
+// AppliedMigrations lists the recorded migrations in order.
 func (s *Store) AppliedMigrations(ctx context.Context) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `select version from schema_migrations order by version`)
 	if err != nil {
