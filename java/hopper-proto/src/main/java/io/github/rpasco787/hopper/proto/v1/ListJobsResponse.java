@@ -96,7 +96,7 @@ private static final long serialVersionUID = 0L;
   private volatile java.lang.Object nextPageToken_ = "";
   /**
    * <pre>
-   * Empty ends traversal. A nonempty token may lead to one final empty page.
+   * Empty means done; a nonempty token may still yield an empty page.
    * </pre>
    *
    * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -117,7 +117,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * Empty ends traversal. A nonempty token may lead to one final empty page.
+   * Empty means done; a nonempty token may still yield an empty page.
    * </pre>
    *
    * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -748,7 +748,7 @@ private static final long serialVersionUID = 0L;
     private java.lang.Object nextPageToken_ = "";
     /**
      * <pre>
-     * Empty ends traversal. A nonempty token may lead to one final empty page.
+     * Empty means done; a nonempty token may still yield an empty page.
      * </pre>
      *
      * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -768,7 +768,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * Empty ends traversal. A nonempty token may lead to one final empty page.
+     * Empty means done; a nonempty token may still yield an empty page.
      * </pre>
      *
      * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -789,7 +789,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * Empty ends traversal. A nonempty token may lead to one final empty page.
+     * Empty means done; a nonempty token may still yield an empty page.
      * </pre>
      *
      * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -806,7 +806,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * Empty ends traversal. A nonempty token may lead to one final empty page.
+     * Empty means done; a nonempty token may still yield an empty page.
      * </pre>
      *
      * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>
@@ -820,7 +820,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * Empty ends traversal. A nonempty token may lead to one final empty page.
+     * Empty means done; a nonempty token may still yield an empty page.
      * </pre>
      *
      * <code>string next_page_token = 2 [json_name = "nextPageToken"];</code>

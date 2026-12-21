@@ -44,8 +44,8 @@ func TestSpecMarshalsAStructPayload(t *testing.T) {
 	require.Equal(t, "k", got.GetIdempotencyKey())
 }
 
-// TestSpecLeavesUnsetFieldsAbsent: an absent field is how the broker knows to
-// apply its default, and a zero value sent as if it were a choice would not be.
+// TestSpecLeavesUnsetFieldsAbsent: an absent field is what makes the broker
+// apply its default.
 func TestSpecLeavesUnsetFieldsAbsent(t *testing.T) {
 	t.Parallel()
 
@@ -74,8 +74,7 @@ func TestSpecReturnsMarshalErrors(t *testing.T) {
 	require.ErrorContains(t, err, "marshal payload", "malformed raw JSON is caught before the wire")
 }
 
-// TestEnqueueBatchNamesTheBadItem needs no broker: the failure happens before
-// any RPC, so a zero Client is enough and proves nothing was sent.
+// TestEnqueueBatchNamesTheBadItem: a zero Client proves the failure precedes any RPC.
 func TestEnqueueBatchNamesTheBadItem(t *testing.T) {
 	t.Parallel()
 
@@ -102,8 +101,7 @@ func TestWrapPreservesStatus(t *testing.T) {
 	}
 }
 
-// Every other code passes through with its status intact and matches neither
-// sentinel, so a caller's errors.Is(err, ErrNotFound) cannot fire by accident.
+// Other codes keep their status and match neither sentinel.
 func TestWrapPassesOtherCodesThrough(t *testing.T) {
 	t.Parallel()
 
@@ -115,8 +113,7 @@ func TestWrapPassesOtherCodesThrough(t *testing.T) {
 	}
 }
 
-// enqueueOnlyStore serves just enough of the store for the Dial tests. Any
-// other method panics on the nil embedded interface, which is the assertion.
+// enqueueOnlyStore serves just enough for the Dial tests; other methods panic.
 type enqueueOnlyStore struct{ store.Store }
 
 func (enqueueOnlyStore) Enqueue(_ context.Context, p store.EnqueueParams) (store.Job, bool, error) {
@@ -133,7 +130,6 @@ func serve(t *testing.T, st store.Store) string {
 	return serveWith(t, st, broker.Config{})
 }
 
-// serveWith is serve with a broker config and extra server options.
 func serveWith(t *testing.T, st store.Store, cfg broker.Config, opts ...grpc.ServerOption) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -148,10 +144,8 @@ func serveWith(t *testing.T, st store.Store, cfg broker.Config, opts ...grpc.Ser
 	return lis.Addr().String()
 }
 
-// TestDialDefaultsToPlaintextAlongsideOtherOptions: an option that has nothing
-// to do with credentials must not knock out the default. Without a transport
-// credential grpc.NewClient refuses to build, so a working call proves the
-// default survived.
+// TestDialDefaultsToPlaintextAlongsideOtherOptions: a non-credential option
+// must not knock out the plaintext default (grpc.NewClient needs one).
 func TestDialDefaultsToPlaintextAlongsideOtherOptions(t *testing.T) {
 	t.Parallel()
 
@@ -170,9 +164,7 @@ func TestDialDefaultsToPlaintextAlongsideOtherOptions(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound, "the broker's NotFound reaches the caller as the sentinel")
 }
 
-// recordingCreds is a transport credential that notes it was used and then
-// fails the handshake. Reaching it at all proves the caller's credentials, not
-// the plaintext default, were the ones Dial ended up with.
+// recordingCreds notes that it was used, then fails the handshake.
 type recordingCreds struct {
 	credentials.TransportCredentials // nil; only what grpc calls before a handshake is implemented
 	handshakes                       chan struct{}
@@ -194,8 +186,7 @@ func (r *recordingCreds) Clone() credentials.TransportCredentials { return r }
 func TestDialLetsExplicitCredentialsOverrideTheDefault(t *testing.T) {
 	t.Parallel()
 
-	// A bare TCP listener: it accepts and does nothing. Plaintext would get no
-	// answer from it; only the caller's credentials ever see the connection.
+	// A bare TCP listener that accepts and does nothing.
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer lis.Close()
@@ -226,8 +217,7 @@ func TestDialLetsExplicitCredentialsOverrideTheDefault(t *testing.T) {
 	}
 }
 
-// countingStore answers GetJob with NotFound and counts the calls, so a test
-// can tell which broker served them.
+// countingStore answers GetJob with NotFound and counts the calls.
 type countingStore struct {
 	store.Store
 	calls atomic.Int32
@@ -238,8 +228,7 @@ func (s *countingStore) GetJob(context.Context, uuid.UUID) (store.Job, error) {
 	return store.Job{}, store.ErrNotFound
 }
 
-// twoBrokers resolves one target to both addresses, the way DNS resolves a
-// headless Service or a shared Compose alias to every broker.
+// twoBrokers resolves one target to both addresses, as DNS would.
 func twoBrokers(a, b string) (string, grpc.DialOption) {
 	r := manual.NewBuilderWithScheme("hoppertest")
 	r.InitialState(resolver.State{Endpoints: []resolver.Endpoint{
@@ -249,9 +238,8 @@ func twoBrokers(a, b string) (string, grpc.DialOption) {
 	return "hoppertest:///brokers", grpc.WithResolvers(r)
 }
 
-// TestDialSpreadsCallsAcrossEveryResolvedBroker: brokers are stateless, so a
-// producer should use all of them. Under pick_first every call goes to the
-// first address forever.
+// TestDialSpreadsCallsAcrossEveryResolvedBroker: calls reach every broker, not
+// just the first (as pick_first would).
 func TestDialSpreadsCallsAcrossEveryResolvedBroker(t *testing.T) {
 	t.Parallel()
 
@@ -263,8 +251,7 @@ func TestDialSpreadsCallsAcrossEveryResolvedBroker(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Round robin skips a broker until its connection is ready, so keep
-	// calling until both have answered.
+	// Round robin skips a broker until its connection is ready.
 	require.Eventually(t, func() bool {
 		if _, err := c.GetJob(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 			return false
@@ -289,12 +276,9 @@ func (c *connEvents) HandleConn(_ context.Context, s stats.ConnStats) {
 	}
 }
 
-// TestIdleConnectionSurvivesKeepalive: Dial pings an idle broker every 10s.
-// gRPC's default enforcement forgives the first ping after the server last
-// wrote, counts each later early ping as a strike, and answers the third
-// strike (the fourth ping, about 40s in) with GOAWAY "too_many_pings". The
-// broker's own policy must allow the SDK's rate, so the connection has to
-// survive a full minute, well past that point. -short skips it.
+// TestIdleConnectionSurvivesKeepalive: the broker's keepalive policy allows
+// the client's 10s pings. Under gRPC's default enforcement the connection
+// would get GOAWAY "too_many_pings" about 40s in, so it must survive a minute.
 func TestIdleConnectionSurvivesKeepalive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits a minute through keepalive pings")
@@ -315,9 +299,8 @@ func TestIdleConnectionSurvivesKeepalive(t *testing.T) {
 	require.Equal(t, int32(1), events.begins.Load())
 }
 
-// freezer is a TCP proxy that can stop forwarding without closing anything,
-// which is how a powered-off broker or a dropped network path looks to the
-// client: no FIN, no RST, only silence.
+// freezer is a TCP proxy that can go silent without closing anything, like a
+// dead broker or network path.
 type freezer struct {
 	lis    net.Listener
 	target string
@@ -370,9 +353,8 @@ func (f *freezer) pipe(client net.Conn) {
 	go forward(client, server)
 }
 
-// TestSilentBrokerIsNoticedInAboutFifteenSeconds: the path to the broker
-// goes silent mid-connection. The client's next ping, 10s after its last
-// read, gets no answer, and it closes the connection 5s later. -short skips it.
+// TestSilentBrokerIsNoticedInAboutFifteenSeconds: an unanswered ping (10s)
+// plus its timeout (5s) closes the connection.
 func TestSilentBrokerIsNoticedInAboutFifteenSeconds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits for a keepalive timeout")
@@ -398,12 +380,9 @@ func TestSilentBrokerIsNoticedInAboutFifteenSeconds(t *testing.T) {
 	require.Less(t, took, 17*time.Second, "Time + Timeout is 15s")
 }
 
-// TestConnectionAgeFindsANewBroker: the name resolves to broker A, and B is
-// added later, as when brokers scale up. The resolver reports B only when the
-// client asks it to resolve again. A gRPC client asks when a connection closes
-// or receives GOAWAY. Nothing fails here, so without a connection age the
-// client never asks and B never gets a call. The first subtest is the control
-// that shows this.
+// TestConnectionAgeFindsANewBroker: a client re-resolves only when a
+// connection closes or gets GOAWAY, so a broker added later is found only via
+// MaxConnectionAge. The first subtest is the control.
 func TestConnectionAgeFindsANewBroker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -7,13 +7,10 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A JobContext a test can stop, the way the SDK does: the reason first, then an interrupt of
- * the handler's thread (docs/design/java-worker-sdk.md, "Stopping a handler").
+ * A JobContext a test can stop the way the SDK does: reason first, then interrupt.
  *
- * <p>It carries no {@link Job}: Job's constructor is the SDK's own (sealed package), so
- * {@link Handlers} takes the job's values as a {@link Handlers.Work} and uses the context only
- * to learn that it was stopped. For the same reason {@link #throwIfStopped()} can't make a
- * JobStoppedException, and throws an unchecked one instead.
+ * <p>It carries no {@link Job} and can't throw JobStoppedException: both constructors are
+ * private to the SDK's sealed package.
  */
 final class StubJobContext implements JobContext {
     private final AtomicReference<StopReason> reason = new AtomicReference<>();

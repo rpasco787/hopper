@@ -36,8 +36,7 @@ func TestClaimShardRejectsNonsense(t *testing.T) {
 	}
 }
 
-// Two brokers starting at once both succeed: the second's insert waits for
-// the first's commit, and its separate select then sees the row.
+// Brokers starting at once all succeed.
 func TestClaimShardConcurrently(t *testing.T) {
 	s := newStore(t)
 	clearIdentity(t)

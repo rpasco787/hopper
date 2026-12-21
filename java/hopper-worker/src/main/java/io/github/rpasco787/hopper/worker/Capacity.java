@@ -10,10 +10,8 @@ import java.util.function.BooleanSupplier;
  *
  * <pre>free tokens + credit outstanding on the stream + active deliveries = concurrency</pre>
  *
- * A token leaves the pool when the credit it stands for is sent, and the delivery that credit
- * buys inherits it. It covers the start, the handler and the confirmation, including a handler
- * that ignored its stop: letting a new handler start in its place is exactly how a worker ends
- * up running more jobs than it said it would.
+ * A delivery holds its token through the confirmation, even if its handler ignores its stop;
+ * otherwise the worker would run more jobs than its concurrency.
  */
 final class Capacity {
     private final int size;
@@ -65,9 +63,8 @@ final class Capacity {
     }
 
     /**
-     * Returns one token. Releasing more than were taken is an SDK accounting bug, not anything a
-     * deployment can cause, so it is logged loudly and dropped: raising the ceiling instead would
-     * silently breach the concurrency the caller configured.
+     * Returns one token. An over-release is an SDK bug: it is logged and dropped rather than
+     * raising the configured concurrency.
      */
     void release() {
         boolean over;

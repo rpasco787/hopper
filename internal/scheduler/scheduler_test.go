@@ -14,9 +14,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// newTestScheduler builds a Scheduler over f with a short interval so
-// polling tests converge quickly, and a logger writing into buf for tests
-// that inspect log output. buf may be nil.
+// newTestScheduler uses a short interval and logs into buf, which may be nil.
 func newTestScheduler(f *fakeStore, buf *syncBuffer) *Scheduler {
 	var logger *slog.Logger
 	if buf != nil {
@@ -279,7 +277,6 @@ func TestNextMustBeAfterTheFiredTick(t *testing.T) {
 	r := runScheduler(t, s)
 
 	requireEventually(t, func() bool { return len(f.dueCallsSnapshot()) >= 1 }, "expected at least one pass")
-	// Give the (non-)fire path a moment to run before asserting silence.
 	requireEventually(t, func() bool { return strings.Contains(buf.String(), `"schedule":"broken"`) },
 		"expected the bad-advance case to be logged")
 
@@ -364,8 +361,7 @@ func TestTermAsksForTheLeaderTTL(t *testing.T) {
 // hangTTL makes every store call in a term run under hangTTL/3 = 100ms.
 const hangTTL = 300 * time.Millisecond
 
-// requireBounded checks that every recorded call ran under a deadline of at
-// most hangTTL/3.
+// requireBounded checks every recorded call had a deadline of at most hangTTL/3.
 func requireBounded(t *testing.T, f *fakeStore, call string) {
 	t.Helper()
 	d := f.deadlinesSnapshot(call)

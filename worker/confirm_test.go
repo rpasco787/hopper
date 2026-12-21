@@ -17,8 +17,7 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// logSink keeps log messages so a test can assert on the events the worker
-// process tests in Task 11 will later parse out of stdout.
+// logSink keeps log messages and their err attrs for assertions.
 type logSink struct {
 	mu     sync.Mutex
 	lines  []string
@@ -57,9 +56,8 @@ func (s *logSink) errorValues(message string) []string {
 	return slices.Clone(s.errors[message])
 }
 
-// runHandler starts a worker with one real handler and returns its run and the
-// broker's view of its stream. Unlike the Task 3 helpers this uses the real
-// delivery runner, so acquisition, execution and confirmation all happen.
+// runHandler starts a worker with one real handler through the full delivery
+// path and returns its run and the broker's view of its stream.
 func runHandler(t *testing.T, ctx context.Context, f *fake, opts Options,
 	queue string, h HandlerFunc) (*run, *fakeStream) {
 	t.Helper()
@@ -208,9 +206,7 @@ func TestTransientConfirmationRetriesKeepTheSameIdentifiers(t *testing.T) {
 			n := attempts
 			f.mu.Unlock()
 			if n < 3 {
-				// The write may well have committed before the response was
-				// lost; that is exactly why the retry must present the same
-				// token rather than giving up or re-running the handler.
+				// The write may have committed; the retry must reuse the token.
 				return status.Error(codes.Unavailable, "broker is shutting down")
 			}
 			return nil
@@ -316,10 +312,8 @@ func TestAHeartbeatCancelledByNormalCompletionStillAcks(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)
 
-	// The regression this guards: when the handler finishes, the SDK cancels
-	// the heartbeat RPC in flight. That produces a CANCELLED status which looks
-	// exactly like a rejection — and treating it as one would suppress the Ack
-	// for a job that really did succeed.
+	// The SDK cancelling its own in-flight heartbeat must not be read as a
+	// rejection that suppresses the Ack.
 	blocked := make(chan struct{}, 1)
 	g := newGate(t)
 	var beats int
@@ -404,8 +398,7 @@ func TestADeliveryThatLosesToShutdownIsNackedUnstarted(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)
 
-	// Hold acquisition until drain has begun, so the delivery is valid and
-	// owned but arrives on the wrong side of the shutdown transition.
+	// Hold acquisition until drain has begun.
 	g := newGate(t)
 	acquiring := make(chan struct{}, 1)
 	f.set(func() {
@@ -525,8 +518,7 @@ func TestAHandlerReturningAfterAbandonmentConfirmsNothing(t *testing.T) {
 	r, s := runHandler(t, ctx, f, Options{ShutdownTimeout: budget}, "q",
 		func(context.Context, Job) error {
 			started <- struct{}{}
-			// Deliberately ignores cancellation, as a handler doing blocking
-			// work with no context support would.
+			// Deliberately ignores cancellation.
 			<-g.ch
 			return nil
 		})
@@ -543,9 +535,7 @@ func TestAHandlerReturningAfterAbandonmentConfirmsNothing(t *testing.T) {
 	require.ErrorIs(t, err, ErrAbandoned)
 	require.ErrorContains(t, err, "1 running handlers")
 
-	// Only now does the handler finish. Its job was already counted as
-	// abandoned and its lease is expiring; writing now would be writing after
-	// the worker reported it had stopped.
+	// The handler finishes only after Run reported the job abandoned.
 	g.release()
 	time.Sleep(200 * time.Millisecond)
 	require.Empty(t, f.ackRequests())
@@ -562,9 +552,7 @@ func TestConfirmationStopsAtTheLocalLeaseDeadline(t *testing.T) {
 		}
 	})
 
-	// A short grant means the local deadline arrives long before the shutdown
-	// budget would. Retrying past it would only ask the broker about a token
-	// the reaper is already free to take.
+	// A short grant: the lease deadline comes well before the shutdown budget.
 	r, s := runHandler(t, ctx, f, Options{ShutdownTimeout: 10 * time.Second}, "q",
 		func(context.Context, Job) error { return nil })
 

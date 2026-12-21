@@ -186,16 +186,14 @@ func TestAwaitReportsAbandonmentWithSeparateCounts(t *testing.T) {
 	require.Less(t, elapsed, barrier, "abandonment happens at the deadline, not later")
 	require.ErrorIs(t, context.Cause(lc.forceCtx), ErrShuttingDown, "the deadline cancels everything the SDK owns")
 
-	// The counters survive so the abandoned work can still be logged, and the
-	// deliveries can still finish without corrupting them.
+	// Abandoned deliveries can still finish without corrupting the counters.
 	acquiring.end()
 	running.end()
 	confirming.end()
 	require.Equal(t, counts{}, lc.counts())
 }
 
-// lockedWriter collects log output written from the lifecycle's own
-// goroutines.
+// lockedWriter collects log output from the lifecycle's goroutines.
 type lockedWriter struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -213,10 +211,9 @@ func (w *lockedWriter) lines() []string {
 	return strings.Split(strings.TrimSpace(w.b.String()), "\n")
 }
 
-// TestTheDeadlineLineNamesTheFourCounts: the line the deadline logs names what
-// it abandoned, under the keys "shutdown started" uses and the Java SDK logs
-// (docs/semantics.md §11 item 4), so a run can be judged from its log alone.
-// counts has unexported fields only, which slog's JSON handler renders {}.
+// TestTheDeadlineLineNamesTheFourCounts: the deadline log line names what it
+// abandoned, under the shared keys (docs/semantics.md §11 item 4). counts has
+// only unexported fields, which slog's JSON handler would render as {}.
 func TestTheDeadlineLineNamesTheFourCounts(t *testing.T) {
 	out := &lockedWriter{}
 	lc := newLifecycle(context.Background(), 50*time.Millisecond, slog.New(slog.NewJSONHandler(out, nil)))
@@ -278,8 +275,7 @@ func TestAcceptHandlerLosesToDrain(t *testing.T) {
 	require.False(t, after.acceptHandler(), "once drain wins, user code never starts")
 	require.Equal(t, counts{deliveries: 2, acquiring: 1, handlers: 1}, lc.counts())
 
-	// The refused delivery is still active work: it holds its token until its
-	// unstarted nack finishes.
+	// The refused delivery holds its token until its unstarted nack finishes.
 	after.confirming()
 	require.Equal(t, counts{deliveries: 2, handlers: 1, confirming: 1}, lc.counts())
 	after.end()
@@ -331,14 +327,9 @@ func TestDrainSignalIsClosedOnce(t *testing.T) {
 	}
 }
 
-// TestAbandonmentSurvivesADeliveryUnwindingAtTheDeadline pins the one ordering
-// that used to lose a dropped job.
-//
-// An abandoned delivery decrements its own counters on the way out, and that
-// single decrement both empties the live counts and closes drained. So by the
-// time await looks, a worker that has just dropped a job is indistinguishable
-// from one that shut down perfectly — and await reported success. The verdict
-// has to come from the snapshot taken when the deadline fired.
+// TestAbandonmentSurvivesADeliveryUnwindingAtTheDeadline: a delivery unwinding
+// after the deadline empties the live counts, so await must judge from the
+// snapshot taken when the deadline fired.
 func TestAbandonmentSurvivesADeliveryUnwindingAtTheDeadline(t *testing.T) {
 	lc := newTestLifecycle(t, context.Background(), 20*time.Millisecond)
 	w := lc.begin()

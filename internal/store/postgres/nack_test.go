@@ -12,8 +12,7 @@ import (
 
 func TestNackReschedulesWithBackoff(t *testing.T) {
 	ctx := ctxT(t)
-	// base 10s so the jitter window (7.5s..12.5s) is wide enough to assert on
-	// without a fake clock.
+	// Base 10s makes the jitter window (7.5s..12.5s) assertable without a fake clock.
 	s := newStore(t).WithRetryPolicy(store.RetryPolicy{Base: 10 * time.Second, Cap: time.Minute})
 	j := leaseOne(t, ctx, s, "q", "w")
 
@@ -29,8 +28,7 @@ func TestNackReschedulesWithBackoff(t *testing.T) {
 	require.Equal(t, *j.LeaseID, *got.LeaseID, "lease_id survives so a retried nack is recognised")
 
 	delay := got.RunAt.Sub(before)
-	// 10s * U(0.75, 1.25), plus a second of slack for clock drift between the
-	// test and the container.
+	// 10s * U(0.75, 1.25), ±1s for test/container clock drift.
 	require.GreaterOrEqual(t, delay, 7500*time.Millisecond-time.Second, "run_at too early: %v", delay)
 	require.LessOrEqual(t, delay, 12500*time.Millisecond+time.Second, "run_at too late: %v", delay)
 

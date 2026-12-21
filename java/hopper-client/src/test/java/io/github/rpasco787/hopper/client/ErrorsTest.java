@@ -11,29 +11,20 @@ import java.util.EnumSet;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/**
- * The table in docs/design/java-producer-client.md ("Errors"), written out so
- * that this test is the contract: which exception each gRPC code becomes, and
- * whether a mutating call that failed with it may still have taken effect.
- */
+/** The errors table of docs/design/java-producer-client.md, as the contract for {@code Errors.wrap}. */
 class ErrorsTest {
     private record Expected(Class<? extends HopperException> type, boolean outcomeUnknown) {}
 
     private static final Map<Status.Code, Expected> TABLE = Map.ofEntries(
-            // Broker validation writes nothing (docs/semantics.md §8).
             Map.entry(Status.Code.INVALID_ARGUMENT, new Expected(InvalidRequestException.class, false)),
             Map.entry(Status.Code.NOT_FOUND, new Expected(JobNotFoundException.class, false)),
             Map.entry(Status.Code.FAILED_PRECONDITION, new Expected(JobTerminalException.class, false)),
-            // A response over 4 MiB can follow committed writes (§8).
             Map.entry(Status.Code.RESOURCE_EXHAUSTED, new Expected(ResourceExhaustedException.class, true)),
-            // The call may have taken effect (§5).
             Map.entry(Status.Code.UNAVAILABLE, new Expected(BrokerUnavailableException.class, true)),
             Map.entry(Status.Code.DEADLINE_EXCEEDED, new Expected(DeadlineExceededException.class, true)),
-            // Refused before the broker looked at the request.
             Map.entry(Status.Code.UNIMPLEMENTED, new Expected(HopperException.class, false)),
             Map.entry(Status.Code.UNAUTHENTICATED, new Expected(HopperException.class, false)),
             Map.entry(Status.Code.PERMISSION_DENIED, new Expected(HopperException.class, false)),
-            // Anything else is unknown.
             Map.entry(Status.Code.INTERNAL, new Expected(HopperException.class, true)),
             Map.entry(Status.Code.CANCELLED, new Expected(HopperException.class, true)),
             Map.entry(Status.Code.UNKNOWN, new Expected(HopperException.class, true)),
@@ -66,7 +57,6 @@ class ErrorsTest {
         }
     }
 
-    /** Port of client_test.go:89 TestWrapPreservesStatus. */
     @Test
     void theStatusIsKeptAsTheCauseAndNamedInTheMessage() {
         StatusRuntimeException gone = Status.NOT_FOUND.withDescription("gone").asRuntimeException();
@@ -88,7 +78,6 @@ class ErrorsTest {
         assertEquals("hopper: get job: UNAVAILABLE", e.getMessage());
     }
 
-    /** Port of TestWrapPassesOtherCodesThrough. */
     @Test
     void otherCodesPassThroughAsAPlainHopperException() {
         HopperException e = Errors.wrap("enqueue", Status.INTERNAL.withDescription("boom").asRuntimeException(), true);
@@ -96,10 +85,6 @@ class ErrorsTest {
         assertEquals(Status.Code.INTERNAL, e.code());
     }
 
-    /**
-     * A blocking call whose thread is interrupted is cancelled, and the cause is
-     * the InterruptedException. The caller's interrupt must stay visible to it.
-     */
     @Test
     void aCancellationCausedByInterruptionRestoresTheFlag() {
         assertFalse(Thread.currentThread().isInterrupted(), "the test starts with a clear flag");

@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
-# Prints the worker autoscaler at work, one line per interval, until one scale
-# cycle is over: the backlog that the ScaledObject's own query reads, and the
-# worker pods running and terminating against the HPA's desired count, each
-# with a bar. docs/img/session9-autoscale.gif is a recording of it. Needs
-# autoscaling on (scripts/kind-addons.sh, then
-# scripts/kind-up.sh -f deploy/kind/autoscaling.yaml):
+# Shows the worker autoscaler through one scale cycle: the ScaledObject's
+# backlog and worker pods against the HPA's desired count. Needs autoscaling on
+# (scripts/kind-addons.sh, then scripts/kind-up.sh -f deploy/kind/autoscaling.yaml):
 #
 #   scripts/autoscale-watch.sh          # then enqueue from another terminal
 #
-# It exits once it has seen every allowed worker running and then the minimum
-# again with no backlog, or after WATCH_LIMIT_SECONDS (default 1200). A burst
-# too small to demand the maximum runs until that limit. WATCH_INTERVAL
-# (seconds, default 2) sets the pace, and WATCH_DEPTH_SCALE (default 20000)
-# the backlog that fills its bar. Every kubectl call names the kind-hopper
-# context.
+# Exits after scaling to the maximum and back to the minimum with no backlog, or
+# after WATCH_LIMIT_SECONDS (default 1200). WATCH_INTERVAL (default 2s) and
+# WATCH_DEPTH_SCALE (backlog that fills the bar, default 20000) tune the output.
 set -euo pipefail
 
 context=kind-hopper
@@ -32,8 +26,8 @@ server="$(jq -r '.spec.triggers[0].metadata.serverAddress' <<<"$so")"
 per="$(jq -r '.spec.triggers[0].metadata.threshold' <<<"$so")"
 min="$(jq -r '.spec.minReplicaCount' <<<"$so")"
 max="$(jq -r '.spec.maxReplicaCount' <<<"$so")"
-# serverAddress is http://<service>.<namespace>.svc:<port>; the API server's
-# service proxy reaches it without a port-forward.
+# Reach serverAddress (http://<svc>.<ns>.svc:<port>) via the API server's
+# service proxy, without a port-forward.
 hostport="${server#*://}"
 host="${hostport%%:*}"
 port="${hostport##*:}"
@@ -42,8 +36,7 @@ rest="${host#*.}"
 path="/api/v1/namespaces/${rest%%.*}/services/$svc:$port/proxy/api/v1/query?query=$(jq -rn --arg q "$query" '$q|@uri')"
 selector="app.kubernetes.io/instance=$release,app.kubernetes.io/component=worker"
 
-# bar <count> <glyph>: the glyph, count times. printf pads bytes, not
-# characters, so callers pad with spaces themselves.
+# printf pads bytes, not characters, so callers pad with spaces themselves.
 bar() {
   local s="" i
   for ((i = 0; i < $1; i++)); do s+="$2"; done

@@ -1,25 +1,12 @@
 #!/usr/bin/env bash
-# Installs the CloudNativePG operator on the kind cluster "hopper", creating
-# the cluster if it does not exist yet, for the chart's replicated database:
-#
+# Installs the CloudNativePG operator (chart 0.29.2, operator 1.30.2) in
+# cnpg-system on the kind cluster "hopper", creating it if needed:
 #   scripts/kind-cnpg.sh
 #   scripts/kind-up.sh -f deploy/kind/replicated.yaml --timeout 10m
-#
-# Chart 0.29.2 (operator 1.30.2), in namespace cnpg-system. Pinned, and not
-# added as a Helm repository, so this leaves your Helm configuration alone.
-# Every kubectl and helm call names the kind-hopper context.
-#
-# Checked against the operator's 1.30 docs, which differ from what the Phase 2
-# plan expected in three ways:
-#   - They live at https://cloudnative-pg.io/docs/1.30/, not under
-#     /documentation/<version>/, which now returns 404.
-#   - The chart pins its own image, ghcr.io/cloudnative-pg/postgresql:
-#     16.16-standard-bookworm (postgres.cloudnativepg.image). The operator's
-#     default is now PostgreSQL 18 (18.7-system-trixie); 16 is still supported.
-#   - spec.postgresql.synchronous.failoverQuorum, an opt-in guard against
-#     losing the primary and its synchronous standby together, is left off:
-#     the proofs crash the primary alone. Failover still promotes the standby
-#     that has received the most WAL (pkg/postgres/status.go, v1.30.2).
+# Pinned, no Helm repo added; every call names kind-hopper.
+# The chart pins PostgreSQL 16 (postgres.cloudnativepg.image), not the
+# operator's default 18. synchronous.failoverQuorum is left off: the proofs
+# crash the primary alone, and failover still promotes the most-caught-up standby.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

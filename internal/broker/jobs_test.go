@@ -16,9 +16,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// TestIDValidation covers every RPC that takes a uuid, in one place, because
-// the failure mode it guards against is "one handler forgot to call parseID
-// and passed a zero uuid to the store".
+// TestIDValidation: every RPC that takes a uuid validates it before the store.
 func TestIDValidation(t *testing.T) {
 	t.Parallel()
 	ctx := ctxT(t)
@@ -65,10 +63,8 @@ func TestIDValidation(t *testing.T) {
 	}
 }
 
-// TestLeaseKeyedErrorsReachTheClient is docs/semantics.md §5 end to end: the
-// three sentinel errors a worker can get back from Ack, Nack or Heartbeat, and
-// the code each becomes. Injecting them is the whole reason this package tests
-// against a fake.
+// TestLeaseKeyedErrorsReachTheClient: each sentinel error from Ack, Nack or
+// Heartbeat maps to its code (docs/semantics.md §5).
 func TestLeaseKeyedErrorsReachTheClient(t *testing.T) {
 	t.Parallel()
 
@@ -135,8 +131,7 @@ func TestAckNackHeartbeatPassTheirArguments(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "handler panicked", gotMsg)
 
-	// An absent duration takes the broker default, so a worker that does not
-	// care never has to name one.
+	// An absent duration takes the broker default.
 	_, err = client.Heartbeat(ctx, &hopperv1.HeartbeatRequest{Id: id.String(), LeaseId: leaseID.String()})
 	require.NoError(t, err)
 	require.Equal(t, DefaultLeaseDuration, gotDur)
@@ -174,11 +169,7 @@ func TestCancelReturnsTheCancelledJob(t *testing.T) {
 	require.False(t, resp.GetAlreadyCancelled())
 }
 
-// TestCancelIsIdempotent is the decision this session makes on top of Session
-// 3's open question. The store is right to say ErrTerminal — the second caller
-// cancelled nothing — and the API is right to call it success, because the job
-// is in the state the caller asked for and a retried RPC must not look like a
-// failure.
+// TestCancelIsIdempotent: ErrTerminal for an already-cancelled job becomes success.
 func TestCancelIsIdempotent(t *testing.T) {
 	t.Parallel()
 
@@ -197,8 +188,6 @@ func TestCancelIsIdempotent(t *testing.T) {
 	require.Equal(t, hopperv1.JobState_JOB_STATE_CANCELLED, resp.GetJob().GetState())
 }
 
-// The other two terminal states are genuinely different from what the caller
-// asked for, so they still fail.
 func TestCancelOnCompletedOrDeadFails(t *testing.T) {
 	t.Parallel()
 
@@ -240,10 +229,7 @@ func TestGetJobNotFound(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(err))
 }
 
-// invalidDurations are the wire values leaseDuration must refuse: protobuf-
-// invalid (sign mismatch, out-of-range nanos or seconds), negative, and
-// protobuf-valid but past what a Go time.Duration can hold, where AsDuration
-// would silently saturate instead of failing.
+// invalidDurations must be refused, including protobuf durations past Go's range.
 var invalidDurations = map[string]*durationpb.Duration{
 	"negative seconds":    {Seconds: -1},
 	"sign mismatch":       {Seconds: 1, Nanos: -1},
@@ -270,9 +256,8 @@ func TestLeaseDurationValidation(t *testing.T) {
 	}
 }
 
-// TestHeartbeatValidDurationsAreExact and its invalid twin below are the
-// promise in the plan: nothing invalid reaches ExtendLease, and nothing valid
-// is rounded, clamped or replaced by the default on the way there.
+// TestHeartbeatValidDurationsAreExact: valid durations reach ExtendLease
+// unrounded and unclamped.
 func TestHeartbeatValidDurationsAreExact(t *testing.T) {
 	t.Parallel()
 

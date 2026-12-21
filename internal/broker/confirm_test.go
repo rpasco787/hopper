@@ -21,8 +21,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// batchingStore is a fakeStore that can also confirm in batches. A method a
-// test leaves nil panics if called, as in fakeStore.
+// batchingStore is a fakeStore that can also confirm in batches.
 type batchingStore struct {
 	*fakeStore
 	ackManyFn    func(context.Context, []store.LeaseRef) []error
@@ -87,8 +86,7 @@ func TestABatchSlotErrorBecomesItsCallsStatus(t *testing.T) {
 	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
-// TestANotAppliedPairGetsTheOneRowAnswer: a pair the batch didn't apply is
-// answered by the one-row call, exactly as with batching off.
+// TestANotAppliedPairGetsTheOneRowAnswer: an unapplied pair gets the one-row answer.
 func TestANotAppliedPairGetsTheOneRowAnswer(t *testing.T) {
 	st := &batchingStore{
 		fakeStore: &fakeStore{
@@ -106,9 +104,8 @@ func TestANotAppliedPairGetsTheOneRowAnswer(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
 }
 
-// TestALockedRowDelaysOnlyItsOwnCaller: a free pair and a locked pair share
-// one batch. The free caller is answered as soon as the batch returns, while
-// the locked caller still waits on its own one-row Ack.
+// TestALockedRowDelaysOnlyItsOwnCaller: in a shared batch, the free caller is
+// answered at once while the locked one waits on its own one-row Ack.
 func TestALockedRowDelaysOnlyItsOwnCaller(t *testing.T) {
 	warm, free, locked := uuid.New(), uuid.New(), uuid.New()
 	hold, unlock := make(chan struct{}), make(chan struct{})
@@ -185,8 +182,7 @@ func TestABatchOfOneConfirmsDirectly(t *testing.T) {
 	require.EqualValues(t, 1, direct.Load())
 }
 
-// TestBatchingIsAnnouncedOrRefusedOutLoud: a broker says when it batches,
-// and warns when it was asked to but its store can't.
+// TestBatchingIsAnnouncedOrRefusedOutLoud: the broker logs batching, or warns when its store can't.
 func TestBatchingIsAnnouncedOrRefusedOutLoud(t *testing.T) {
 	var on bytes.Buffer
 	svc := NewService(&batchingStore{fakeStore: &fakeStore{}},
@@ -201,9 +197,8 @@ func TestBatchingIsAnnouncedOrRefusedOutLoud(t *testing.T) {
 	require.Contains(t, off.String(), "the store cannot batch")
 }
 
-// TestShutdownWaitsForAnAbandonedConfirmationStatement: a caller's deadline
-// passes mid-statement, so the batcher cancels the statement. Shutdown
-// returns only once that statement has ended, so the pool can close behind it.
+// TestShutdownWaitsForAnAbandonedConfirmationStatement: Shutdown returns only
+// once a statement cancelled by its caller's deadline has ended.
 func TestShutdownWaitsForAnAbandonedConfirmationStatement(t *testing.T) {
 	var cancelled atomic.Bool
 	finished := make(chan struct{})

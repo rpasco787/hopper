@@ -27,8 +27,6 @@ func run(t *testing.T, specs ...string) []Log {
 	return []Log{lines(t, "a", append([]string{starting("4", 0)}, specs...)...)}
 }
 
-// ---- cancellation ----
-
 func TestCancelStoppedAtTheFirstRenewal(t *testing.T) {
 	logs := run(t,
 		start(jobA, l1, 100),
@@ -109,8 +107,6 @@ func TestACancelWithNoOutcomeIsAProblem(t *testing.T) {
 	})
 }
 
-// ---- local expiry ----
-
 func TestExpiredLocallyAtTheDeadline(t *testing.T) {
 	from := at(5000)
 	logs := run(t, start(jobA, l1, 10),
@@ -168,8 +164,6 @@ func TestADeliveryThatNeverExpiredIsAProblem(t *testing.T) {
 	requireHas(t, ExpiredLocally(none, jobA, at(5000), grant), "no handler started before the outage")
 }
 
-// ---- the deadline ----
-
 func TestDeadlineLineReadsTheFourCounts(t *testing.T) {
 	l := lines(t, "w", raw(msgDeadlineReached, 5,
 		`"active_deliveries":2,"running_handlers":2,"acquiring":0,"confirming":0`))
@@ -184,8 +178,7 @@ func TestDeadlineLineReadsTheFourCounts(t *testing.T) {
 }
 
 func TestADeadlineLineWithoutItsCountsIsAProblem(t *testing.T) {
-	// The line the Go worker logged before Phase 3c: its counts struct had only
-	// unexported fields, which slog renders {}.
+	// A counts struct with only unexported fields renders as {} in slog.
 	l := lines(t, "w", raw(msgDeadlineReached, 5, `"counts":{}`))
 	_, p := DeadlineLine(l)
 	requireHas(t, p, "deadline", "active_deliveries")
@@ -199,8 +192,6 @@ func TestZeroOrTwoDeadlineLinesAreAProblem(t *testing.T) {
 	_, p = DeadlineLine(lines(t, "w", raw(msgShutdownStarted, 5, "")))
 	requireHas(t, p, "no shutdown deadline reached line")
 }
-
-// ---- Judge ----
 
 // cleanRun is one worker, two jobs, each completed and acked under its own lease.
 func cleanRun(t *testing.T) (Expect, Evidence) {
@@ -300,7 +291,7 @@ func TestJudgeExcusesExactlyTheExpectedEndings(t *testing.T) {
 		Rows: map[string]RowWant{jobA: {State: "dead", Attempts: 3}}}
 	require.Empty(t, Judge(e, deadRun()), "the ending the scenario expects is not a problem")
 
-	// Without the RowWant, the same ending is the problem accounting.go:459 reports.
+	// Without the RowWant, the same ending is the problem commonProblems reports.
 	requireHas(t, Judge(Expect{Mode: ModeAttempts, RepeatCauses: []string{"nacked"}}, deadRun()),
 		fmt.Sprintf("job %s: ended dead after 3 attempts", jobA))
 
@@ -509,8 +500,6 @@ func TestJudgeRunsTheContractAndTheBoundAlways(t *testing.T) {
 	requireHas(t, Judge(Expect{Mode: ModeAttempts}, Evidence{Rows: rows, Stdout: map[string][]byte{"w1": jsonl(t, specs...)}}),
 		"5 deliveries open at once")
 }
-
-// ---- evidence files ----
 
 func TestEvidenceRoundTrips(t *testing.T) {
 	e, ev := cleanRun(t)

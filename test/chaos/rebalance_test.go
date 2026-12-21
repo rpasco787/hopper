@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// agedOut is what a broker logs when it ends a lease stream for age.
 const agedOut = "lease stream reached its maximum age"
 
 // scaleWorkers runs n workers and waits until each has opened a stream.
@@ -24,10 +23,8 @@ func (s *stack) scaleWorkers(n int) {
 	}
 }
 
-// openStreams is how many lease streams broker container c serves now, read
-// from its log: streams opened minus streams closed since its current process
-// started. hopper_lease_streams_open says the same thing, but the suite reads
-// logs, and the brokers' metrics ports are not published here.
+// openStreams is broker c's open lease streams since its current process
+// started, from its log (metrics ports aren't published here).
 func (s *stack) openStreams(c string) int {
 	es, _ := s.entries(c)
 	start := 0
@@ -48,8 +45,7 @@ func (s *stack) openStreams(c string) int {
 	return n
 }
 
-// loggedBetween counts container c's log lines with message msg whose time
-// falls in [from, to).
+// loggedBetween counts c's msg lines logged in [from, to).
 func (s *stack) loggedBetween(c, msg string, from, to time.Time) int {
 	es, _ := s.entries(c)
 	n := 0
@@ -61,13 +57,10 @@ func (s *stack) loggedBetween(c, msg string, from, to time.Time) int {
 	return n
 }
 
-// TestLeaseStreamAgeOutsStrandNothing is the control run with one change:
-// workers dial both brokers by one name, and every lease stream and client
-// connection ages out about every 5s. Nothing is broken, so as in
-// TestUndisturbedRunIsClean every job must complete on its first lease. A
-// stream that aged out with a row leased but unsent would show here as an
-// extra lease. ExecutionProblems alone allows those (NeverReceived), which is
-// why Extras is checked as well.
+// TestLeaseStreamAgeOutsStrandNothing is the control run with streams and
+// connections aging out every ~5s: every job must still complete on its first
+// lease. Extras is checked too, since ExecutionProblems allows a stranded
+// leased-but-unsent row (NeverReceived).
 func TestLeaseStreamAgeOutsStrandNothing(t *testing.T) {
 	const (
 		age  = 5 * time.Second
@@ -94,19 +87,14 @@ func TestLeaseStreamAgeOutsStrandNothing(t *testing.T) {
 	require.GreaterOrEqual(t, aged, 10, "too few age-outs during the run to say anything about them")
 }
 
-// TestStreamsSpreadBackAfterABrokerReturns: eight workers dial both brokers
-// by one name. One broker is stopped, and the test waits until the survivor
-// serves every stream: that is the state recovery is measured from. The
-// broker is then started again. Streams return to it only as the survivor's
-// streams age out (about every 20s) and round robin places them, and only
-// after the clients have resolved the name again, which the survivor's
-// connection age triggers. Placement is random per worker, so the test waits
-// for what round robin can promise, every broker serving at least half an
-// even share, and reports the time rather than bounding it tightly.
+// TestStreamsSpreadBackAfterABrokerReturns: with one broker stopped the
+// survivor serves all streams; after it returns, streams move back only as the
+// survivor's streams and connections age out (~20s) and round robin re-places
+// them. Placement is random, so it waits for each broker to hold half an even
+// share and reports the time rather than bounding it.
 //
-// Stopping a broker drains it, and a drain may leave rows leased but unsent
-// (§11). So this test checks ExecutionProblems only; the strict accounting is
-// in TestLeaseStreamAgeOutsStrandNothing.
+// A drain may leave rows leased but unsent (§11), so only ExecutionProblems
+// is checked here.
 func TestStreamsSpreadBackAfterABrokerReturns(t *testing.T) {
 	const (
 		workers = 8

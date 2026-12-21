@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# The conformance suite (docs/design/conformance.md): every scenario against
-# the Go worker built from the tree, then against the Java example worker,
-# whose pass also runs the mixed fleet. One Compose stack at a time, as
-# project hopper-chaos.
+# The conformance suite (docs/design/conformance.md) against the Go worker,
+# then the Java example worker (whose pass also runs the mixed fleet).
 #   scripts/conformance.sh go | java | all     (default: all)
-# HOPPER_CHAOS_DIR keeps the evidence; the default is a fresh directory under
-# TMPDIR. JAVA_IMAGE names the Java image it builds (hopper-example-worker:dev).
+# HOPPER_CHAOS_DIR holds the evidence (default: a fresh dir under TMPDIR).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 

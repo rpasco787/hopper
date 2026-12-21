@@ -1,9 +1,7 @@
--- Which shard this database is, recorded by the first broker that starts on
--- it. A broker configured with the DSNs in another order, or with another
--- shard count, refuses to start instead of misrouting every job by ID
--- (docs/design/sharding.md). An unsharded deployment records shard 0 of 1,
--- which is what stops it being reused as one shard of several: resharding is
--- not supported. One row at most: the primary key is a constant.
+-- Which shard this database is. A broker whose DSN order or shard count
+-- disagrees refuses to start rather than misroute jobs (docs/design/sharding.md).
+-- An unsharded DB records 0 of 1, so it can't be reused as one shard of several
+-- (no resharding). At most one row: the primary key is a constant.
 create table shard_identity (
   singleton  boolean primary key default true check (singleton),
   shard      int not null check (shard >= 0),

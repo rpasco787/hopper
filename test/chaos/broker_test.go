@@ -15,9 +15,8 @@ var streamBroke = map[string]bool{
 	"lease stream closed; reconnecting": true,
 }
 
-// rodeOut counts deliveries a worker started before its lease stream first
-// broke and confirmed after: handlers running through the disruption whose
-// Ack or Nack still got through.
+// rodeOut counts deliveries started before the lease stream first broke and
+// confirmed after it.
 func rodeOut(es []entry) int {
 	broke := -1
 	for i, e := range es {
@@ -44,12 +43,10 @@ func rodeOut(es []entry) int {
 	return n
 }
 
-// TestBrokerRestartLosesNothing restarts the broker every worker is connected
-// to, in the middle of a run: gracefully, as a deploy does, and by SIGKILL, as
-// a crash does. Brokers hold no job state, so nothing may be lost and no
-// handler may start twice; workers must reconnect and go on taking work. A
-// delivery the broker had sent but the worker never received is redelivered
-// after its lease, which the report counts but the claim allows (§11.5).
+// TestBrokerRestartLosesNothing restarts (gracefully and by SIGKILL) the broker
+// all workers use mid-run: nothing lost, no handler started twice, workers
+// reconnect. Deliveries sent but never received are redelivered after their
+// lease, which the claim allows (§11.5).
 func TestBrokerRestartLosesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

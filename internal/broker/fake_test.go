@@ -9,18 +9,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// fakeStore is a store.Store whose methods are supplied per test.
-//
-// The embedded interface is the trick and it is deliberate: it gives fakeStore
-// the whole method set for free, and because the embedded value is nil, any
-// method a test did not script panics the moment it is called. A fake that
-// silently returned zero values would let a handler call the wrong method and
-// still pass.
-//
-// It exists because the interesting half of this package is error handling,
-// and ErrLeaseLost is trivial to inject here and genuinely difficult to
-// provoke against a real Postgres on demand. The real store is exercised
-// end-to-end in test/integration.
+// fakeStore is a store.Store whose methods are supplied per test. The embedded
+// interface is nil, so any method a test did not script panics when called.
 type fakeStore struct {
 	store.Store
 
@@ -59,8 +49,6 @@ func (f *fakeStore) Lease(ctx context.Context, queues []string, n int, d time.Du
 	return f.leaseFn(ctx, queues, n, d, worker)
 }
 
-// sampleJob is a plausible stored row for tests that only care that the row
-// made it back out over the wire intact.
 func sampleJob(queue string) store.Job {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	return store.Job{

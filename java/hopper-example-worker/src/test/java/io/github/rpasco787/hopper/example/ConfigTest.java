@@ -13,9 +13,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports of cmd/worker/main_test.go's configuration tests, plus Java-only checks that the flag
- * syntax, integer syntax, log levels and messages are Go's flag, strconv and slog behaviour.
- * The environment is a map argument, so nothing here reads or changes the process's.
+ * Ports of cmd/worker's configuration tests, plus Java-only checks that flags, integers, log
+ * levels and messages match Go's flag, strconv and slog.
  */
 class ConfigTest {
     private static final Map<String, String> NO_ENV = Map.of();

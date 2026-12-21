@@ -55,8 +55,7 @@ func TestEnqueueFutureRunAtIsScheduled(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, store.StateScheduled, j.State, "a future job is not leasable; the promoter moves it later")
-	// The DB stores microseconds and returns its own zone, so compare instants
-	// with a tolerance rather than Equal.
+	// The DB stores microseconds in its own zone, so not Equal.
 	require.WithinDuration(t, runAt, j.RunAt, time.Millisecond)
 }
 
@@ -80,7 +79,6 @@ func TestEnqueueOptionalFieldsRoundTrip(t *testing.T) {
 	require.NotNil(t, j.IdempotencyKey)
 	require.Equal(t, key, *j.IdempotencyKey)
 
-	// And the row really is what RETURNING said it is.
 	got := readJob(t, j.ID)
 	require.Equal(t, j.ID, got.ID)
 	require.Equal(t, key, *got.IdempotencyKey)
@@ -99,9 +97,8 @@ func TestEnqueueEmptyQueueRejected(t *testing.T) {
 	require.Equal(t, 0, n, "validation must fail before anything is written")
 }
 
-// TestEnqueueDedupsOnIdempotencyKey is docs/semantics.md §8: the first writer
-// wins, the duplicate is handed the original row, and it is not told that its
-// payload, priority or run_at were ignored — only that nothing was inserted.
+// TestEnqueueDedupsOnIdempotencyKey: the first writer wins and a duplicate
+// gets the original row with inserted=false (docs/semantics.md §8).
 func TestEnqueueDedupsOnIdempotencyKey(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -117,7 +114,7 @@ func TestEnqueueDedupsOnIdempotencyKey(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, inserted)
 
-	// Same (queue, key), everything else deliberately different.
+	// Same (queue, key), everything else different.
 	second, inserted, err := s.Enqueue(ctx, store.EnqueueParams{
 		Queue:          "orders",
 		Payload:        json.RawMessage(`{"n":2}`),
@@ -156,9 +153,8 @@ func TestEnqueueKeysAreScopedPerQueue(t *testing.T) {
 	require.NotEqual(t, a.ID, b.ID)
 }
 
-// TestEnqueueWithoutKeyNeverDedups pins why the conflict target repeats the
-// index predicate: rows with a null key are not in jobs_idem_uidx at all, so
-// ON CONFLICT can never fire for them however identical they are.
+// TestEnqueueWithoutKeyNeverDedups: null-key rows aren't in jobs_idem_uidx, so
+// they never conflict.
 func TestEnqueueWithoutKeyNeverDedups(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -173,9 +169,8 @@ func TestEnqueueWithoutKeyNeverDedups(t *testing.T) {
 	require.NotEqual(t, a.ID, b.ID)
 }
 
-// TestEnqueueDedupsAgainstFinishedRows is the surprising sentence in
-// docs/semantics.md §8: protection lasts as long as the row exists, not as
-// long as the job is runnable. A key on a completed job still dedups.
+// TestEnqueueDedupsAgainstFinishedRows: a key dedups as long as its row exists,
+// even once completed (docs/semantics.md §8).
 func TestEnqueueDedupsAgainstFinishedRows(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -196,15 +191,8 @@ func TestEnqueueDedupsAgainstFinishedRows(t *testing.T) {
 		"the caller gets the finished job back, not a fresh one")
 }
 
-// TestIdempotencyStorm is the docs/semantics.md §15 row and the session's
-// "done when": 1000 concurrent Enqueue calls over 10 distinct keys leave
-// exactly 10 rows, every caller for a key is handed the same id, and exactly
-// one caller per key reports having inserted.
-//
-// Unlike TestLeaseDisjoint this does not need a connection per goroutine. The
-// claim is about the unique index arbitrating writes, not about row locks, so
-// goroutines queueing on the 60-connection pool does not weaken it — it just
-// means the storm arrives in waves, which is if anything harder.
+// TestIdempotencyStorm: 1000 concurrent Enqueues over 10 keys leave 10 rows
+// and one inserter per key (docs/semantics.md §15).
 func TestIdempotencyStorm(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -274,8 +262,7 @@ func TestEnqueueStampsTheShardWhenGivenOne(t *testing.T) {
 	}
 }
 
-// An unsharded store leaves IDs as google/uuid made them, so a deployment
-// that never shards sees no change.
+// An unsharded store leaves IDs as google/uuid made them.
 func TestEnqueueWithoutAShardLeavesTheIDAlone(t *testing.T) {
 	s := newStore(t)
 	seen := map[byte]bool{}

@@ -14,9 +14,8 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// TestFreshDeadlineCountsFromTheCreditSend: a delivery read off the stream
-// less than G/10 after its credit was sent starts on deadlineFrom(sent, G),
-// which is never later than receipt would give. Anything else takes the check.
+// TestFreshDeadlineCountsFromTheCreditSend: a delivery received under G/10
+// after its credit was sent gets deadlineFrom(sent, G); older ones take the check.
 func TestFreshDeadlineCountsFromTheCreditSend(t *testing.T) {
 	grant := 30 * time.Second
 	sent := time.Now()
@@ -62,9 +61,8 @@ func TestAFreshDeliveryStartsWithoutTheOwnershipCheck(t *testing.T) {
 	require.Zero(t, beats, "a delivery leased moments after its credit needs no check")
 }
 
-// TestAStaleDeliveryStillTakesTheCheck: a delivery that arrives G/10 or more
-// after its credit was sent proves nothing about now, so the SDK asks the
-// broker before its handler starts.
+// TestAStaleDeliveryStillTakesTheCheck: a delivery arriving G/10 or more after
+// its credit gets an ownership check before the handler starts.
 func TestAStaleDeliveryStillTakesTheCheck(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)
@@ -90,9 +88,8 @@ func TestAStaleDeliveryStillTakesTheCheck(t *testing.T) {
 	require.NoError(t, r.stopAndWait(t))
 }
 
-// TestACancelledJobThatStartedStopsAtItsFirstRenewal: a job cancelled before
-// a fresh delivery starts is learned at the first renewal, G/3 in, which
-// docs/semantics.md §10 allows. Nothing is confirmed for it.
+// TestACancelledJobThatStartedStopsAtItsFirstRenewal: a cancellation is learned
+// at the first renewal, G/3 in (docs/semantics.md §10), and nothing is confirmed.
 func TestACancelledJobThatStartedStopsAtItsFirstRenewal(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)

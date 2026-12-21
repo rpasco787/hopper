@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Generates the Java stubs in java/hopper-proto from proto/ with
-# buf.gen.java.yaml. It fetches protoc and protoc-gen-grpc-java at pinned
-# versions from Maven Central into java/.tools (git-ignored) and checks their
-# SHA-256 before using them. With --check it regenerates into a scratch tree
-# and fails if the committed stubs differ.
+# Generates the Java stubs in java/hopper-proto from proto/, using pinned,
+# checksum-verified protoc and protoc-gen-grpc-java fetched into java/.tools.
+# --check fails if the committed stubs differ from a fresh generation.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -16,9 +14,7 @@ case "$(uname -s)-$(uname -m)" in
     grpc_sha=e5dc43dc4c2a31123b6edb62283e98d721edd94d216d946da564ae64e96fcd3b
     ;;
   Linux-x86_64)
-    # Checked 2026-11-24 and again in Phase 3c Task 18 against Maven Central's
-    # .sha1 files (bb3742d0c403ab2c01a307adc1a33460ad8c1ba4 and
-    # 19389e4a786d57d4f73ba8af5887ca406aff3c3e). CI runs this branch.
+    # Verified against Maven Central's .sha1 files. CI runs this branch.
     os=linux-x86_64
     protoc_sha=f6ee22d65361338459208da8bff801c9ca689741cba9187b34990dd45198f864
     grpc_sha=e0701e7a47cc8e486c62a4abedecdecc2ae9a8cadd66a690f5a35f56b1d4a540

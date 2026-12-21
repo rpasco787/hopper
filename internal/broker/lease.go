@@ -15,11 +15,8 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// LeaseJobs spends cooperative worker credits. A successful Send is not a
-// receipt acknowledgment. Rows from earlier batches may still be buffered.
-//
-// A stream ends when the client half-closes, the broker drains, or it reaches
-// LeaseStreamMaxAge; the last happens only between batches.
+// LeaseJobs leases jobs against worker credit; a successful Send is not a
+// receipt. A stream ends on client half-close, drain, or LeaseStreamMaxAge.
 func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error {
 	ctx, cancel := context.WithCancelCause(stream.Context())
 	defer cancel(context.Canceled)
@@ -49,8 +46,7 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 		msg, err := stream.Recv()
 		firstResult <- received{msg, err}
 	}()
-	// Raw Recv/Send unblock when gRPC cancels the transport after this handler
-	// returns. Never join a transport-blocked goroutine before returning.
+	// Raw Recv/Send unblock only after the handler returns; never join them first.
 	var first *hopperv1.LeaseJobsRequest
 	select {
 	case result := <-firstResult:
@@ -81,9 +77,8 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 	if err != nil {
 		return err
 	}
-	// The reader never blocks on credit delivery: coalesce notifications while
-	// retaining the count atomically. This lets it observe half-close even if
-	// the writer is blocked and many credit messages precede EOF.
+	// Credit is an atomic count with coalesced wakes, so the reader never
+	// blocks and still sees half-close while the writer is blocked.
 	var credit atomic.Uint64
 	credit.Store(uint64(sub.GetCredit()))
 	wake := make(chan struct{}, 1)
@@ -120,9 +115,7 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 					break
 				}
 			}
-			// Only a stream that ran out of credit is waiting for more. One that
-			// still has some already took everything leasable at its last lease,
-			// and more credit does not change that.
+			// Only a stream that ran out of credit is waiting for more.
 			if before == 0 {
 				select {
 				case wake <- struct{}{}:
@@ -144,10 +137,8 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 	defer logger.InfoContext(ctx, "lease stream closed")
 	s.cfg.LeaseStreams.Inc()
 	defer s.cfg.LeaseStreams.Dec()
-	// aged fires once this stream has served its share of LeaseStreamMaxAge.
-	// It is read only where every row this stream leased has been sent: at the
-	// top of the loop and in its two waits, never inside a batch. Ending a
-	// stream for age therefore never strands a lease until the reaper.
+	// aged is read only between batches, so ageing out never strands a
+	// leased-but-unsent row until the reaper.
 	var aged <-chan time.Time
 	if s.cfg.LeaseStreamMaxAge > 0 {
 		timer := time.NewTimer(jitter(s.cfg.LeaseStreamMaxAge))
@@ -181,11 +172,8 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 			return stopped()
 		}
 		gen := s.wakes.generation() // before the lease, so park can tell if a wake slipped past it
-		// The credit invariant (docs/design/credit-anchored-freshness.md): ask
-		// only for credit already received, and send nothing beyond what was
-		// asked. Workers start fresh deliveries without an ownership check on
-		// the strength of it, so any change here, a lease coalescer included,
-		// must keep it.
+		// Credit invariant: lease only credit already received; workers rely on it
+		// (docs/design/credit-anchored-freshness.md).
 		n := min(credit.Load(), uint64(s.cfg.MaxLeaseBatch))
 		jobs, err := s.store.Lease(ctx, sub.GetQueues(), int(n), leaseDur, sub.GetWorkerId())
 		if ctx.Err() != nil {
@@ -195,9 +183,8 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 			return s.fail(ctx, "LeaseJobs", err)
 		}
 		if uint64(len(jobs)) > n {
-			// A broken store. Sending any of these would lease past credit;
-			// their leases expire and the reaper takes them back, as after any
-			// failed stream (docs/semantics.md §11.5).
+			// A broken store; sending would exceed credit. The reaper reclaims
+			// these leases (docs/semantics.md §11.5).
 			return s.fail(ctx, "LeaseJobs",
 				fmt.Errorf("broker: the store returned %d rows for a lease of %d", len(jobs), n))
 		}
@@ -210,8 +197,7 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 				return s.fail(ctx, "LeaseJobs", err)
 			}
 			sent := make(chan error, 1)
-			// Only one Send runs at a time. The buffered result lets a blocked
-			// writer exit after this handler returns and closes its transport.
+			// Buffered so a blocked Send can exit after this handler returns.
 			go func() { sent <- stream.Send(&hopperv1.LeaseJobsResponse{Job: p}) }()
 			select {
 			case err := <-sent:
@@ -232,8 +218,7 @@ func (s *Service) LeaseJobs(stream hopperv1.HopperService_LeaseJobsServer) error
 		if uint64(len(jobs)) == n {
 			continue // a full batch: the queue may hold more
 		}
-		// A short batch took everything leasable, so another lease right now
-		// could only hear "nothing". Wait for a wakeup or the next poll.
+		// A short batch took everything leasable: wait for a wakeup or poll.
 		if !s.wakes.park(wake, gen) {
 			continue // an enqueue went unserved while the lease ran
 		}

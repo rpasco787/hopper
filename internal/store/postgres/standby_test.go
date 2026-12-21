@@ -12,21 +12,16 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// ghost is a synchronous standby that never connects: the name 'ghost' in
-// the shared server's synchronous_standby_names. While it is in force, every
-// commit of a transaction that has a transaction ID and wrote WAL waits for
-// it, as commits on a primary whose standbys have fallen behind do, and a
-// wait that is cancelled keeps its commit (docs/semantics.md §11 item 7).
-// Reads, and transactions that wrote no WAL, are untouched.
+// ghost is a synchronous standby that never connects, simulating a lagging
+// standby: every commit that wrote WAL waits for it, and a cancelled wait
+// keeps its commit (docs/semantics.md §11 item 7).
 type ghost struct {
 	t    *testing.T
 	once sync.Once
 }
 
-// ghostStandby puts the ghost in force until release or the end of the test.
-// Set up rows before calling it: it holds every write, newStore's truncate
-// and forceState included. Tests in this package never run in parallel
-// (postgres_test.go), so no other test meets it.
+// ghostStandby puts the ghost in force until release or test end. Set up rows
+// first: it holds every write, newStore's truncate included.
 func ghostStandby(t *testing.T) *ghost {
 	t.Helper()
 	ctx := ctxT(t)
@@ -38,16 +33,14 @@ func ghostStandby(t *testing.T) *ghost {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `select pg_reload_conf()`)
 	require.NoError(t, err)
-	// The checkpointer applies the reload when it next wakes, and until then
-	// commits don't wait. Two waiting probes in a row rule out a slow fsync.
+	// The reload applies lazily; two waiting probes in a row rule out a slow fsync.
 	require.Eventually(t, func() bool {
 		return !commitsWithin(300*time.Millisecond) && !commitsWithin(300*time.Millisecond)
 	}, 10*time.Second, 50*time.Millisecond, "commits never began waiting for the ghost standby")
 	return g
 }
 
-// release removes the ghost, and PostgreSQL releases every commit still
-// waiting for it. Calling it twice is harmless.
+// release removes the ghost, freeing waiting commits. Idempotent.
 func (g *ghost) release() {
 	g.once.Do(func() {
 		ctx := context.Background()
@@ -60,8 +53,7 @@ func (g *ghost) release() {
 	})
 }
 
-// commitsWithin reports whether a one-row insert commits within d. One that
-// doesn't is cancelled at d, and PostgreSQL keeps its commit.
+// commitsWithin reports whether a one-row insert commits within d.
 func commitsWithin(d time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
@@ -69,8 +61,7 @@ func commitsWithin(d time.Duration) bool {
 	return err == nil
 }
 
-// stillWaiting runs op under a short deadline and requires that op was still
-// waiting when it came: no answer, right or wrong.
+// stillWaiting requires op to still be waiting at a short deadline.
 func stillWaiting(t *testing.T, msg string, op func(context.Context) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -78,8 +69,8 @@ func stillWaiting(t *testing.T, msg string, op func(context.Context) error) {
 	require.ErrorIs(t, op(ctx), context.DeadlineExceeded, msg)
 }
 
-// answersAtOnce runs op under a deadline any statement meets and a wait for
-// the ghost never does, and requires want (nil for success).
+// answersAtOnce requires op to return want (nil for success) without waiting
+// for the ghost.
 func answersAtOnce(t *testing.T, msg string, want error, op func(context.Context) error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -100,20 +91,16 @@ func countNow(sql string, args ...any) int {
 	return n
 }
 
-// stateNow reads a row's state without failing the test.
 func stateNow(id uuid.UUID) store.State {
 	var s store.State
 	_ = pool.QueryRow(context.Background(), `select state from jobs where id = $1`, id).Scan(&s)
 	return s
 }
 
-// TestWhatASynchronousCommitWaitsFor pins the PostgreSQL behavior the fix
-// rests on (docs/design/cancelled-waits.md). A commit waits for a synchronous
-// standby only when its transaction has a transaction ID and wrote WAL. A
-// write's does, and when its wait is cancelled the write stays committed and
-// becomes visible though no standby has it. A plain read's doesn't, nor does
-// an insert that deduplicated against a committed row, nor a transaction ID
-// alone. A row lock writes WAL, so its commit waits.
+// TestWhatASynchronousCommitWaitsFor pins the Postgres behavior
+// docs/design/cancelled-waits.md rests on: only a commit that wrote WAL waits
+// for a sync standby (writes and row locks do; reads, deduplicated inserts and
+// a bare xid don't), and a cancelled wait still commits visibly.
 func TestWhatASynchronousCommitWaitsFor(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -145,12 +132,9 @@ func TestWhatASynchronousCommitWaitsFor(t *testing.T) {
 		exec(`select id from jobs where id = $1 for key share`, j.ID))
 }
 
-// TestARetriedEnqueueWaitsForTheStandby is docs/semantics.md §11 item 7 in
-// one process. An Enqueue's commit waits for a standby that has fallen
-// behind. Its deadline cancels the wait, and PostgreSQL keeps the commit, so
-// the row is on this server alone. The producer's retry under the same key
-// finds it. It must not be answered deduplicated until a standby has the row,
-// or a crash now loses a job its producer was told exists.
+// TestARetriedEnqueueWaitsForTheStandby is docs/semantics.md §11 item 7: after
+// a cancelled commit wait, a retry under the same key must not be answered
+// "deduplicated" until a standby has the row, or a crash loses the job.
 func TestARetriedEnqueueWaitsForTheStandby(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -175,10 +159,8 @@ func TestARetriedEnqueueWaitsForTheStandby(t *testing.T) {
 	require.Equal(t, 1, countNow(`select count(*) from jobs where idempotency_key = $1`, key))
 }
 
-// TestARetriedAckWaitsForTheStandby: an Ack's commit waits, its deadline
-// cancels the wait, and the row is completed on the primary alone. The
-// worker's retry must not be answered "already applied" until a standby has
-// the completion, or a crash runs the acked job again.
+// TestARetriedAckWaitsForTheStandby: a retried Ack must not be answered
+// "already applied" until a standby has the completion.
 func TestARetriedAckWaitsForTheStandby(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -213,11 +195,9 @@ func TestARetriedNackWaitsForTheStandby(t *testing.T) {
 	require.NoError(t, nack(ctx), "once a standby has it, the retry is the idempotent re-nack")
 }
 
-// TestARetriedCancelWaitsForTheStandby: a Cancel's commit waits, its deadline
-// cancels the wait, and the job is cancelled on the primary alone. The
-// broker answers a retry that finds it cancelled as success
-// (already_cancelled), so the store must not report it until a standby has
-// the cancellation, or a crash runs a job its client was told was called off.
+// TestARetriedCancelWaitsForTheStandby: the broker answers a retry that finds
+// the job cancelled as success, so the store must not report it until a
+// standby has the cancellation.
 func TestARetriedCancelWaitsForTheStandby(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -241,15 +221,13 @@ func TestARetriedCancelWaitsForTheStandby(t *testing.T) {
 	require.Equal(t, store.StateCancelled, terminal.State)
 }
 
-// TestRefusalsDoNotWaitForTheStandby: only an answer that reports work as
-// done waits (docs/design/cancelled-waits.md). A refusal promises nothing a
-// crash could take back, so a stale Ack, Nack and Heartbeat, and a Cancel
-// that came too late, are answered at once even while every commit waits.
+// TestRefusalsDoNotWaitForTheStandby: a refusal promises nothing a crash could
+// take back, so it is answered at once even while every commit waits.
 func TestRefusalsDoNotWaitForTheStandby(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
 	stale := leaseOne(t, ctx, s, "q", "w1")
-	forceState(t, stale.ID, store.StateAvailable) // the reaper took it back
+	forceState(t, stale.ID, store.StateAvailable) // as if reaped
 	got, err := s.Lease(ctx, []string{"q"}, 1, 30*time.Second, "w2")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -267,11 +245,9 @@ func TestRefusalsDoNotWaitForTheStandby(t *testing.T) {
 		func(ctx context.Context) error { _, err := s.Cancel(ctx, done.ID); return err })
 }
 
-// TestALeaseOfARowNoStandbyHasWaitsForTheStandby: a cancelled wait leaves an
-// enqueued row on the primary alone, and a lease can take it there. But a
-// lease is a write, so its own commit waits for a standby, and WAL order
-// covers the insert it read: no worker is handed the job until a standby has
-// it (docs/semantics.md §11 item 7).
+// TestALeaseOfARowNoStandbyHasWaitsForTheStandby: a lease is a write, so its
+// commit waits, and WAL order covers the insert it read: no worker gets a job
+// no standby has.
 func TestALeaseOfARowNoStandbyHasWaitsForTheStandby(t *testing.T) {
 	s := newStore(t)
 	ghostStandby(t)

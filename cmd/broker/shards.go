@@ -12,10 +12,9 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// prepareShards migrates every database, checks that each records itself as
-// the shard the broker was told it is, and checks that all of them ran the
-// same migrations, all before the broker serves. With one database it is
-// shard 0 of 1, and its IDs stay unstamped.
+// prepareShards migrates every database and checks each claims its shard
+// index and that all ran the same migrations. A lone database is shard 0 of 1
+// with unstamped IDs.
 func prepareShards(ctx context.Context, pools []*pgxpool.Pool) ([]*postgres.Store, error) {
 	stores := make([]*postgres.Store, len(pools))
 	var first []string

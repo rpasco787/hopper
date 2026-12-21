@@ -14,17 +14,13 @@ import sys
 from collections import defaultdict
 
 # Everything that defines a configuration. Settings with no column of their
-# own (BROKER_ENV, WORKER_ENV, PG_ARGS, BENCH_SQL, EXPLAIN) are folded into
-# variant: scripts/bench.sh refuses them without one.
+# own are folded into variant: scripts/bench.sh refuses them without one.
 SETUP = ('ref', 'harness', 'scenario', 'variant', 'payload_bytes', 'sync_commit', 'db_max_conns',
          'workers', 'concurrency', 'vm_cpus', 'pinned', 'worker_sdk', 'worker_mem', 'shards')
 WANT = 5
-# Under PIN=1, a role is saturated at 90% of the cores scripts/bench.sh gives
-# it, in percent of one core. Every broker may use CPUs 2 and 3, so the
-# brokers together saturate at 180 however many there are. Each PostgreSQL
-# shard has one CPU, and postgres_cpu adds the shards, so PostgreSQL
-# saturates at 90 per shard; a row from before the shards column had both of
-# CPUs 0 and 1 for its one database.
+# Under PIN=1, a role is saturated at 90% of its cores (percent of one core).
+# All brokers share CPUs 2-3; each PostgreSQL shard has one CPU, but a row
+# with no shards column had CPUs 0-1 for its one database.
 PINNED_LIMITS = (('workers', 'worker_cpu', 270),)
 POSTGRES_LIMIT_PER_SHARD = 90
 POSTGRES_LIMIT_UNSHARDED = 180
@@ -38,7 +34,7 @@ RULE = '|---:|---:|---|' + '---:|' * 16 + '---|'
 WORKER_HEADER = ('| brokers | runs | warm jobs/s median (range) | max leased | worker CPU ms per 1k jobs '
                  '| peak RSS MiB per worker | threads per worker | startup ms |')
 WORKER_RULE = '|---:|---:|---|---:|---:|---:|---:|---:|'
-# What scripts/bench_workers.py writes for a value it could not compute.
+# What scripts/bench_workers.py writes for a value it couldn't compute.
 UNKNOWN = '-'
 
 

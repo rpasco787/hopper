@@ -10,9 +10,7 @@ import (
 	"os"
 )
 
-// Definition is one schedule as declared in the cron file. It is the
-// configuration shape; store.CronScheduleSpec is the storage shape, and
-// reconcile converts between them.
+// Definition is one schedule as declared in the cron file.
 type Definition struct {
 	Name        string          `json:"name"`
 	Queue       string          `json:"queue"`
@@ -24,22 +22,18 @@ type Definition struct {
 	Enabled     *bool           `json:"enabled"` // absent means true
 }
 
-// cronFile is the document LoadFile reads.
 type cronFile struct {
 	Schedules []Definition `json:"schedules"`
 }
 
-// LoadFile reads and fully validates a cron file. Every rejection happens
-// here, at process start, so a malformed schedule set cannot reach a leader.
-// Defaults are applied to the returned definitions: an absent timezone is
-// UTC, an absent payload is {}, and an absent enabled is true.
+// LoadFile reads and fully validates a cron file at process start, applying
+// defaults (timezone UTC, payload {}, enabled true).
 func LoadFile(path string) ([]Definition, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: cron file: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	// A typo in a field name is an error, not a silently defaulted field.
 	dec.DisallowUnknownFields()
 	var doc cronFile
 	if err := dec.Decode(&doc); err != nil {
@@ -48,8 +42,7 @@ func LoadFile(path string) ([]Definition, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("scheduler: cron file %s: parse: trailing data after the document", path)
 	}
-	// An empty set is rejected rather than read as "prune everything": a
-	// file that lists nothing is far more likely a mistake than an intent.
+	// Not "prune everything": an empty file is more likely a mistake.
 	if len(doc.Schedules) == 0 {
 		return nil, fmt.Errorf("scheduler: cron file %s: no schedules declared", path)
 	}
@@ -68,9 +61,7 @@ func LoadFile(path string) ([]Definition, error) {
 	return doc.Schedules, nil
 }
 
-// validate checks one definition and applies its defaults in place. Every
-// message names the schedule, so an operator reading a crash-looping pod's
-// log can find the line to fix.
+// validate checks one definition and applies its defaults in place.
 func (d *Definition) validate() error {
 	if d.Name == "" {
 		return errors.New("name is required")
@@ -81,12 +72,9 @@ func (d *Definition) validate() error {
 	if d.Timezone == "" {
 		d.Timezone = "UTC"
 	}
-	// ParseSpec is the tick path's parser too, so the file and the scheduler
-	// can never disagree about what parses.
 	if _, err := ParseSpec(d.Cron, d.Timezone); err != nil {
 		return fmt.Errorf("schedule %q: %w", d.Name, err)
 	}
-	// Range-checked the way the broker checks priority off the gRPC wire.
 	if d.Priority > math.MaxInt16 || d.Priority < math.MinInt16 {
 		return fmt.Errorf("schedule %q: priority %d is out of range (%d..%d)",
 			d.Name, d.Priority, math.MinInt16, math.MaxInt16)
@@ -96,10 +84,8 @@ func (d *Definition) validate() error {
 		return fmt.Errorf("schedule %q: max_attempts %d is out of range (0..%d)",
 			d.Name, d.MaxAttempts, math.MaxInt32)
 	}
-	// The decoder has already proved the payload is syntactically JSON, so
-	// the remaining mistake is a quoted object: "{\"ms\":50}" decodes as a
-	// string, and every job would carry that string instead of the object.
-	// Require an object, which is what every hopper handler decodes.
+	// Require an object: catches a quoted object like "{\"ms\":50}", which
+	// would decode as a string.
 	switch p := bytes.TrimSpace(d.Payload); {
 	case len(p) == 0 || bytes.Equal(p, []byte("null")):
 		d.Payload = json.RawMessage(`{}`)
@@ -113,8 +99,7 @@ func (d *Definition) validate() error {
 	return nil
 }
 
-// enabled reports the definition's enabled flag, treating absent as true for
-// definitions constructed in code rather than loaded by LoadFile.
+// enabled treats absent as true, for definitions built in code.
 func (d Definition) enabled() bool {
 	return d.Enabled == nil || *d.Enabled
 }

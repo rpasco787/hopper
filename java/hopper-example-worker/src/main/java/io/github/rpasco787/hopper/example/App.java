@@ -20,15 +20,15 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * One run of the example worker: cmd/worker/main.go's runWithContext and main, without the
- * metrics server (Decision D24). stdout gets JSON lines only; stderr gets the usage and
- * {@code worker: <error>}, as cmd/worker's does. {@link Main} adds the signal handling.
+ * One run of the example worker, ported from cmd/worker/main.go minus the metrics server.
+ * stdout gets JSON lines only; stderr gets the usage and {@code worker: <error>}.
+ * {@link Main} adds the signal handling.
  */
 final class App {
     static final String METRICS_NOT_SERVED = "metrics are not served by the Java example worker";
     static final String PROFILES_NOT_SERVED = "profiles are not served by the Java example worker";
     static final String UNCAUGHT = "uncaught exception";
-    /** The SDK's drain budget when none is configured (Decision D31), and the hook's before parsing. */
+    /** The drain budget when none is configured, and the shutdown hook's before parsing. */
     static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(30);
 
     private final String[] args;
@@ -176,10 +176,7 @@ final class App {
         return host + "-" + ProcessHandle.current().pid();
     }
 
-    /**
-     * The kernel's hostname, as os.Hostname reads it on Linux (the image), and otherwise the
-     * JDK's, which looks it up and can be slow on macOS.
-     */
+    /** The kernel's hostname on Linux, as Go reads it; else the JDK's lookup (slow on macOS). */
     private static String hostname() {
         try {
             return Files.readString(Path.of("/proc/sys/kernel/hostname"), StandardCharsets.UTF_8).strip();

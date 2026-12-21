@@ -14,8 +14,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// leaseDuration resolves an optional wire duration against the broker default.
-// A zero or absent value means "you choose"; a negative one is a client bug.
+// leaseDuration resolves a wire duration; zero or absent means the default.
 func (s *Service) leaseDuration(d *durationpb.Duration) (time.Duration, error) {
 	if d == nil {
 		return s.cfg.LeaseDuration, nil
@@ -38,7 +37,6 @@ func (s *Service) leaseDuration(d *durationpb.Duration) (time.Duration, error) {
 	return got, nil
 }
 
-// leaseKeyed parses the (id, lease_id) pair every worker-side call carries.
 func leaseKeyed(id, leaseID string) (uuid.UUID, uuid.UUID, error) {
 	jobID, err := parseID("id", id)
 	if err != nil {
@@ -68,9 +66,7 @@ func (s *Service) Nack(ctx context.Context, req *hopperv1.NackRequest) (*hopperv
 	if err != nil {
 		return nil, s.fail(ctx, "Nack", err, "job_id", req.GetId(), "lease_id", req.GetLeaseId())
 	}
-	// The error string is not validated. It is a handler's message and hopper
-	// only stores it; the column is text, and truncating or rejecting it here
-	// would lose the one clue an operator reading the DLQ has.
+	// The error string is stored as is: it is the DLQ reader's one clue.
 	if err := s.store.Nack(ctx, id, leaseID, req.GetError()); err != nil {
 		return nil, s.fail(ctx, "Nack", err, "job_id", id.String(), "lease_id", leaseID.String())
 	}
@@ -78,10 +74,7 @@ func (s *Service) Nack(ctx context.Context, req *hopperv1.NackRequest) (*hopperv
 	return &hopperv1.NackResponse{}, nil
 }
 
-// Heartbeat is ExtendLease on the wire (docs/semantics.md §4). There is no
-// idempotent-success case: a heartbeat that misses always means the caller no
-// longer holds the job, which is why the SDK cancels the handler context on
-// any error from this call.
+// Heartbeat is ExtendLease on the wire (docs/semantics.md §4); any error means the lease is lost.
 func (s *Service) Heartbeat(ctx context.Context, req *hopperv1.HeartbeatRequest) (*hopperv1.HeartbeatResponse, error) {
 	id, leaseID, err := leaseKeyed(req.GetId(), req.GetLeaseId())
 	if err != nil {
@@ -97,15 +90,8 @@ func (s *Service) Heartbeat(ctx context.Context, req *hopperv1.HeartbeatRequest)
 	return &hopperv1.HeartbeatResponse{}, nil
 }
 
-// Cancel is idempotent at this boundary although the store's Cancel is not.
-//
-// docs/semantics.md §10 says a second Cancel returns ErrTerminal, and the
-// store is right to: it really did not cancel anything, and its job is to
-// report what it saw. But a Cancel whose response was lost will be retried,
-// and telling that client "failed" about a job that is in exactly the state it
-// asked for is a bad API. So one terminal state — cancelled — becomes a
-// success carrying already_cancelled. completed and dead still fail, because
-// those are different states than the caller asked for.
+// Cancel is idempotent (docs/semantics.md §10): an already-cancelled job
+// succeeds with already_cancelled. Completed and dead jobs still fail.
 func (s *Service) Cancel(ctx context.Context, req *hopperv1.CancelRequest) (*hopperv1.CancelResponse, error) {
 	id, err := parseID("id", req.GetId())
 	if err != nil {
@@ -118,9 +104,8 @@ func (s *Service) Cancel(ctx context.Context, req *hopperv1.CancelRequest) (*hop
 		if !errors.As(err, &terminal) || terminal.State != store.StateCancelled {
 			return nil, s.fail(ctx, "Cancel", err, "job_id", id.String())
 		}
-		// Already cancelled. Read the row so the response is as useful as the
-		// one the first caller got. A NotFound here means retention deleted
-		// the job between the two statements, which is a real NotFound.
+		// Already cancelled: read the row for the response. NotFound here means
+		// retention deleted it in between, a real NotFound.
 		job, err = s.store.GetJob(ctx, id)
 		if err != nil {
 			return nil, s.fail(ctx, "Cancel", err, "job_id", id.String())

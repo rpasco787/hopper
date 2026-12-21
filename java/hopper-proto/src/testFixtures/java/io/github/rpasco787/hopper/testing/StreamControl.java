@@ -15,25 +15,15 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * A client-side seam for the transport failures that matter to the SDKs, the
- * port of worker/transport_test.go's {@code streamControl}: a stream that will
- * not open, a Send that fails, a Send that blocks, a CloseSend that blocks, and
- * a delivery that arrives before the Send that paid for it has returned.
+ * A client interceptor for injecting transport failures (port of worker/transport_test.go's
+ * {@code streamControl}): an open, send or half-close that fails, blocks or is reordered.
+ * Not real HTTP/2 window filling, which is flaky; a hook fires exactly when the test says.
  *
- * <p>It is an interceptor rather than an attempt to fill real HTTP/2 flow-control
- * windows. Filling a window works only sometimes, at sizes that change with the
- * library; a hook happens exactly when the test says it does.
- *
- * <p>Each hook runs on the caller's thread and decides whether to forward. A hook
- * that blocks should wait on a {@link Gate} with {@code Context.current()}, so a
- * cancelled call can still get out. A hook that throws a {@link StatusException}
- * (or a {@link StatusRuntimeException}) fails the call with that status: the
- * response observer sees it, as it sees a real transport failure. A hook that
- * returns without forwarding drops the message (for send and half-close); for an
- * open, which would otherwise hang forever, that is reported as {@code INTERNAL}.
- *
- * <p>The hooks are settable at any time, so a test can start failing sends after
- * the subscription has gone through.
+ * <p>Hooks run on the caller's thread and decide whether to forward; they may be set at any
+ * time. A blocking hook should wait on a {@link Gate} with {@code Context.current()} so a
+ * cancelled call can get out. Throwing a {@link StatusException} or
+ * {@link StatusRuntimeException} fails the call with that status. Returning without forwarding
+ * drops a send or half-close, and fails an open with {@code INTERNAL}.
  */
 public final class StreamControl implements ClientInterceptor {
     /** Wraps {@code start}: the stream is opened when {@code forward} runs. */

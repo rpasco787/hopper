@@ -12,14 +12,11 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// confirmRPCTimeout bounds one Ack or Nack attempt. The lease deadline and the
-// shutdown deadline bound the sequence.
+// confirmRPCTimeout bounds one Ack or Nack attempt.
 const confirmRPCTimeout = 5 * time.Second
 
-// confirmation is how an attempt to report an outcome ended. The four are kept
-// apart because they mean different things to whoever reads the log: a refused
-// confirmation is a job someone else may now hold, while an unconfirmed one is
-// a job that very likely ran and is about to be redelivered anyway.
+// confirmation is how reporting an outcome ended. Refused means someone else
+// may hold the job; unconfirmed means it likely ran and will be redelivered.
 type confirmation int
 
 const (
@@ -42,8 +39,7 @@ func (c confirmation) String() string {
 	}
 }
 
-// confirmer reports one delivery's outcome. Ack and Nack share it so that
-// retry policy, bounds and identifier stability cannot drift apart.
+// confirmer reports one delivery's outcome via Ack or Nack.
 type confirmer struct {
 	rpc      hopperv1.HopperServiceClient
 	log      *slog.Logger
@@ -74,19 +70,11 @@ func (c *confirmer) nack(message string) (confirmation, error) {
 	})
 }
 
-// confirm runs one confirmation to a conclusion.
+// confirm retries one confirmation until the lease or forced-shutdown deadline.
 //
-// It stops at the earlier of the local lease deadline and the forced-shutdown
-// deadline. Retrying past the lease would be pointless — the broker would
-// refuse a token the reaper has taken back — and retrying past the shutdown
-// deadline is the thing that makes a drain overrun its budget.
-//
-// A re-Ack is safe while the completed row still carries the token, which is
-// why lease_id is never cleared on completion; a re-Nack is safe while the
-// same-token row is scheduled or dead. Once the promoter moves that row to
-// available, a retry can return ABORTED with the very same token. ABORTED
-// therefore means "this delivery is no longer actionable", not that the job was
-// re-leased, not that the reaper acted, and not that anything is running twice.
+// A re-Ack is safe because completed rows keep lease_id; a re-Nack while the
+// row is scheduled or dead. Once the promoter makes it available, a retry can
+// get ABORTED with the same token: "no longer actionable", not "re-leased".
 func (c *confirmer) confirm(op string, call func(context.Context) error) (confirmation, error) {
 	b := newBackoff()
 	for attempt := 1; ; attempt++ {
@@ -116,7 +104,6 @@ func (c *confirmer) confirm(op string, call func(context.Context) error) (confir
 		}
 		c.log.Debug("retrying a confirmation", "operation", op, "attempt", attempt, "err", err)
 
-		// The wait is interruptible and never outlives the lease it is about.
 		delay := min(b.next(), time.Until(deadline))
 		if delay <= 0 {
 			return confirmationUnconfirmed, ErrLeaseExpired
@@ -131,11 +118,8 @@ func (c *confirmer) confirm(op string, call func(context.Context) error) (confir
 	}
 }
 
-// retryableConfirmation is deliberately narrow. UNAVAILABLE and
-// DEADLINE_EXCEEDED describe the network; everything else describes the job or
-// the store. INTERNAL in particular is not retried: a generic PostgreSQL
-// failure may be a permanent rejection of the input or an ambiguous commit, and
-// hammering it recovers neither.
+// retryableConfirmation retries only network failures. Not INTERNAL: a
+// Postgres error may be a permanent rejection or an ambiguous commit.
 func retryableConfirmation(err error) bool {
 	switch status.Code(err) {
 	case codes.Unavailable, codes.DeadlineExceeded:
@@ -145,9 +129,7 @@ func retryableConfirmation(err error) bool {
 	}
 }
 
-// logConfirmation records what happened. "job confirmed" appears only after the
-// broker accepted the call: logging completion at handler return would report
-// success for jobs that are about to be redelivered.
+// logConfirmation logs "job confirmed" only once the broker accepted the call.
 func logConfirmation(log *slog.Logger, op string, outcome confirmation, err error) {
 	switch outcome {
 	case confirmed:

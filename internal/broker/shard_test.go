@@ -46,8 +46,8 @@ func (f *twoShards) EnqueueMany(_ context.Context, ps []store.EnqueueParams) ([]
 
 func shardID(i int) uuid.UUID { return store.StampShard(uuid.Must(uuid.NewV7()), i) }
 
-// One flight per kind makes the point sharply: with one batcher, shard 0's
-// ack would queue behind shard 1's hung statement.
+// With one flight, a shared batcher would queue shard 0's ack behind shard 1's
+// hung statement.
 func TestAShardThatHangsHoldsNoOtherShardsAcks(t *testing.T) {
 	f := &twoShards{release: make(chan struct{})}
 	svc := NewService(f, Config{ConfirmBatch: 64, ConfirmFlights: 1})

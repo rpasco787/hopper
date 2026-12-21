@@ -19,10 +19,7 @@ func ids(jobs []store.Job) []uuid.UUID {
 	return out
 }
 
-// TestListJobsPagesInIDOrder threads the cursor through every page. Two of the
-// five rows get random UUIDv4 ids, so their ID order is unrelated to their
-// creation order: a query that leaned on created_at, or on insertion order,
-// would return them in the wrong sequence.
+// Two rows get random UUIDs, so ordering by creation would return the wrong sequence.
 func TestListJobsPagesInIDOrder(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -63,9 +60,7 @@ func TestListJobsPagesInIDOrder(t *testing.T) {
 	require.Equal(t, 3, pages, "2 + 2 + 1, and the fourth page is empty")
 }
 
-// TestListJobsSurvivesTheCursorRowBeingDeleted: the cursor is a bare ID, not a
-// reference to a row, so the row it names vanishing between pages (retention,
-// Purge, Cancel-then-sweep) costs nothing. An OFFSET would have skipped a row.
+// The cursor is a bare ID, so deleting its row between pages skips nothing.
 func TestListJobsSurvivesTheCursorRowBeingDeleted(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -95,8 +90,6 @@ func TestListJobsFiltersByState(t *testing.T) {
 	leased := leaseOne(t, ctx, s, "q", "w")
 	completed := leaseOne(t, ctx, s, "q", "w")
 	require.NoError(t, s.Ack(ctx, completed.ID, *completed.LeaseID))
-	// leaseOne enqueues its own job each time; the first call above left one
-	// leased, the second one completed, and the loose enqueue is available.
 
 	got, err := s.ListJobs(ctx, "q", []store.State{store.StateLeased, store.StateCompleted}, 10, nil)
 	require.NoError(t, err)

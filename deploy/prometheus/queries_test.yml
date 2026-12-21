@@ -1,30 +1,20 @@
-# Semantics of the dashboard's depth, age and quantile queries, and of the
-# worker ScaledObject's depth query, evaluated over synthetic series with no
-# live stack:
+# promtool tests for the dashboard's and the worker ScaledObject's queries:
 #
 #   docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" \
 #     prom/prometheus:v3.14.0 test rules /p/queries_test.yml
 #
-# The dashboard's expressions are copied verbatim from
-# deploy/grafana/dashboards/queue.json, except that $__rate_interval (a
-# Grafana variable) is written as 1m. TestDashboardQueryShape enforces the
-# dashboard's shape, so keep these copies in sync with it. The ScaledObject's
-# query is the chart's render for release hopper in namespace hopper;
-# test/chart fails if this copy drifts from it. The 15 is
-# metrics.DepthFreshness in seconds.
+# Dashboard expressions are copied from deploy/grafana/dashboards/queue.json
+# ($__rate_interval written as 1m); keep them in sync. test/chart fails if the
+# ScaledObject copy drifts from the chart's render. 15 is metrics.DepthFreshness.
 #
-# Each broker samples every shard, and each (broker, shard) sample timestamp is
-# its own series; "advancing" means it equals the evaluation time, "frozen"
-# means it stopped at 40s. Depth is read as: drop stale (broker, shard)
-# samples, take max across brokers per (queue, shard), then sum across shards.
-# The single-shard cases carry shard="0", as an unsharded broker exports.
+# Depth: drop stale (broker, shard) samples, max across brokers per
+# (queue, shard), then sum across shards.
 
 rule_files: []
 evaluation_interval: 5s
 
 tests:
-  # One broker stopped sampling right after it saw a 10k backlog. The fresh-only
-  # read ignores it; the unsafe max would report the stale 10000.
+  # A broker frozen on a 10k backlog: the fresh-only read ignores it.
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{job="broker",instance="a:9091",queue="m",shard="0",state="available"}'
@@ -73,9 +63,7 @@ tests:
         eval_time: 100s
         exp_samples: []
 
-  # Two shards, two brokers. Broker b's sample of shard 1 froze at 40s with a
-  # stale 10000; its shard 0 sample is fresh. Fresh-only reads drop exactly
-  # (b, shard 1): available = max over brokers per shard (5 and 7), summed = 12.
+  # Broker b's shard 1 sample is stale: only (b, shard 1) is dropped, 5 + 7 = 12.
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{job="broker",instance="a:9091",queue="m",shard="0",state="available"}'
@@ -101,9 +89,7 @@ tests:
           - labels: '{queue="m"}'
             value: 12
 
-  # Both brokers fresh and agreeing: max across brokers, not sum. Totals across
-  # queues sum the per-queue max, so two queues with 2 and 3 dead jobs read 5,
-  # not 10.
+  # Fresh, agreeing brokers: max across brokers, summed across queues (dead 2+3=5).
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{job="broker",instance="a:9091",queue="m",shard="0",state="available"}'
@@ -145,8 +131,7 @@ tests:
           - labels: '{}'
             value: 5
 
-  # Quantiles keep queue: a fast queue (every wait under 100ms) and a slow one
-  # (every wait between 1s and 10s) give two series with their own p99s.
+  # Quantiles keep the queue label: one p99 per queue.
   - interval: 5s
     input_series:
       - series: 'hopper_job_wait_seconds_bucket{job="broker",instance="a:9091",queue="fast",le="0.1"}'
@@ -174,11 +159,8 @@ tests:
           - labels: '{queue="slow"}'
             value: 9.91
 
-  # The worker ScaledObject's query, exactly as the chart renders it for
-  # release hopper in namespace hopper; test/chart fails if this copy drifts.
-  # Two fresh brokers agree: each job counts once. Only available jobs in the
-  # queues the workers serve count: not leased jobs, not _other, and not a
-  # broker of another release.
+  # ScaledObject query (release hopper, namespace hopper): counts each available
+  # job in the served queues once; ignores leased, _other and other releases.
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{namespace="hopper",job="hopper-broker",instance="a:9091",queue="sleep",shard="0",state="available"}'
@@ -208,8 +190,7 @@ tests:
           - labels: '{}'
             value: 400
 
-  # A broker that froze right after it saw a 10k backlog cannot hold the
-  # workers up once a fresh broker sees the drain.
+  # A broker frozen on a 10k backlog can't hold workers up after the drain.
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{namespace="hopper",job="hopper-broker",instance="a:9091",queue="sleep",shard="0",state="available"}'
@@ -227,9 +208,8 @@ tests:
           - labels: '{}'
             value: 0
 
-  # Every broker of this release is stale: the result is empty, which KEDA
-  # (ignoreNullValues false) treats as an error, never as 0. A fresh broker of
-  # another release with its own backlog changes nothing.
+  # All of this release's brokers stale: empty, which KEDA (ignoreNullValues
+  # false) treats as an error, never 0. Another release's broker doesn't count.
   - interval: 5s
     input_series:
       - series: 'hopper_queue_depth{namespace="hopper",job="hopper-broker",instance="a:9091",queue="sleep",shard="0",state="available"}'

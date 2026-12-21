@@ -14,22 +14,17 @@ import (
 
 var _ store.BatchConfirmer = (*Store)(nil)
 
-// batchAcquireTimeout bounds how long a batch statement waits for its
-// connection: for one to come free, or for a dial to answer. A batch's flight
-// is shared, so without it a dial to a database that has gone would hold every
-// call queued behind it for the 5 s connect timeout, the worker's own attempt
-// deadline, instead of answering them UNAVAILABLE
-// (docs/design/confirmation-batching.md, docs/semantics.md §11.3). Nothing has
-// been sent when it fires, so the retry is plainly safe.
+// batchAcquireTimeout bounds a batch's wait for a connection, so a hung dial
+// answers UNAVAILABLE rather than holding the shared flight for the 5 s connect
+// timeout (docs/semantics.md §11.3). Nothing is sent when it fires.
 const batchAcquireTimeout = time.Second
 
-// errNoConnection marks a batch that got no connection within the bound.
+// errNoConnection marks a batch that got no connection within the bound;
 // unavailable reports it as the database's absence.
 var errNoConnection = errors.New("no connection within the batch's acquire bound")
 
-// acquireForBatch acquires a connection within batchAcquireTimeout. The
-// caller's own deadline or cancellation, if it comes first, is returned as it
-// is: it belongs to the caller.
+// acquireForBatch acquires a connection within batchAcquireTimeout. A caller
+// deadline or cancellation that comes first is returned unchanged.
 func (s *Store) acquireForBatch(ctx context.Context) (*pgxpool.Conn, error) {
 	actx, cancel := context.WithTimeoutCause(ctx, batchAcquireTimeout, errNoConnection)
 	defer cancel()
@@ -40,24 +35,12 @@ func (s *Store) acquireForBatch(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-// ackManySQL is AckMany's statement: $1 job ids and $2 lease ids, paired by
-// position. It is Ack's guarded UPDATE (docs/semantics.md §5) for every pair
-// at once, in one implicit transaction and so one commit.
+// ackManySQL is Ack's guarded UPDATE for every ($1 id, $2 lease id) pair, in
+// one commit.
 //
-// The CTE locks the rows it will change with SKIP LOCKED, so the statement
-// never waits for a row lock, and batches on two brokers sharing rows can't
-// deadlock. A row it skips, like a row whose guard fails, is missing from
-// RETURNING. AckMany answers it ErrNotApplied, and the broker applies it with
-// the one-row Ack on that caller's own goroutine, after this statement has
-// committed (docs/design/confirmation-batching.md).
-//
-// The guard is
-//
-//	(j.state || '') = 'leased'
-//
-// for the reason ackSQL's comment gives: the plain form lets the planner walk
-// jobs_reap_idx (H3a).
-// TestBatchConfirmationsUseThePrimaryKeyUnderStaleStatistics checks the plan.
+// SKIP LOCKED means overlapping batches can't deadlock. A skipped or
+// guard-failed row is missing from RETURNING; the broker retries it with Ack.
+// The state guard is written as in ackSQL.
 var ackManySQL = `
 	with mine as (
 		select j.id
@@ -106,7 +89,7 @@ func (s *Store) AckMany(ctx context.Context, refs []store.LeaseRef) []error {
 	if err := rows.Err(); err != nil {
 		return fill(errs, wrap("ack many", err))
 	}
-	// Only once the statement is known to have committed is anything reported.
+	// Report nothing until the statement is known to have committed.
 	applied := make(map[store.LeaseRef]bool, len(done))
 	for _, c := range done {
 		applied[c.ref] = true
@@ -124,7 +107,7 @@ func (s *Store) AckMany(ctx context.Context, refs []store.LeaseRef) []error {
 	return errs
 }
 
-// pairs splits refs into the statement's two arrays, once per distinct ref.
+// pairs splits distinct refs into the statement's two arrays.
 func pairs(refs []store.LeaseRef) (ids, leases []uuid.UUID) {
 	seen := make(map[store.LeaseRef]bool, len(refs))
 	for _, r := range refs {
@@ -137,7 +120,7 @@ func pairs(refs []store.LeaseRef) (ids, leases []uuid.UUID) {
 	return ids, leases
 }
 
-// fill gives err to every slot that does not already hold an error of its own.
+// fill sets err in every slot that holds no error yet.
 func fill(errs []error, err error) []error {
 	for i := range errs {
 		if errs[i] == nil {
@@ -147,10 +130,8 @@ func fill(errs []error, err error) []error {
 	return errs
 }
 
-// extendManySQL is ExtendLeaseMany's statement: $1 job ids, $2 lease ids and
-// $3 durations in microseconds, paired by position. It is ExtendLease's
-// guarded UPDATE for every triple. It skips locked rows, and writes its
-// guard, for the reasons ackManySQL does.
+// extendManySQL is ExtendLease's guarded UPDATE for every ($1 id, $2 lease id,
+// $3 duration µs) triple; SKIP LOCKED and the guard are as in ackManySQL.
 var extendManySQL = `
 	with mine as (
 		select j.id, c.dur_us
@@ -166,8 +147,7 @@ var extendManySQL = `
 	returning j.id, j.lease_id`
 
 // ExtendLeaseMany is ExtendLease for many deliveries in one statement
-// (store.BatchConfirmer). A delivery named twice is extended by the first
-// duration given for it.
+// (store.BatchConfirmer). A duplicate delivery uses its first duration.
 func (s *Store) ExtendLeaseMany(ctx context.Context, exts []store.Extension) []error {
 	errs := make([]error, len(exts))
 	var (

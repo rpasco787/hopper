@@ -15,7 +15,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// enqueueN enqueues n jobs on queue with the given priority and returns them.
+// enqueueN enqueues n jobs on queue at the given priority.
 func enqueueN(t *testing.T, ctx context.Context, s *Store, queue string, n int, priority int16) []store.Job {
 	t.Helper()
 	out := make([]store.Job, 0, n)
@@ -51,7 +51,6 @@ func TestLeaseOne(t *testing.T) {
 	require.WithinDuration(t, before.Add(30*time.Second), *j.LeaseExpires, 2*time.Second)
 	require.True(t, j.UpdatedAt.After(enq.UpdatedAt) || j.UpdatedAt.Equal(enq.UpdatedAt))
 
-	// The row is now held; nothing is left to lease.
 	again, err := s.Lease(ctx, []string{"q"}, 10, 30*time.Second, "worker-2")
 	require.NoError(t, err)
 	require.Empty(t, again)
@@ -96,10 +95,8 @@ func TestLeaseOrdersByPriorityThenRunAt(t *testing.T) {
 
 	low, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", Priority: 0})
 	require.NoError(t, err)
-	// Enqueued later but higher priority: must come out first.
 	high, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", Priority: 10})
 	require.NoError(t, err)
-	// Same priority as low, enqueued later: must come after low.
 	low2, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", Priority: 0})
 	require.NoError(t, err)
 
@@ -127,20 +124,12 @@ func TestLeaseArgumentValidation(t *testing.T) {
 	_, err = s.Lease(ctx, []string{"q"}, 1, 0, "w")
 	require.Error(t, err, "a zero lease would expire the instant it was granted")
 
-	// Nothing above should have consumed the job.
 	got, err = s.Lease(ctx, []string{"q"}, 1, time.Second, "w")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 }
 
-// TestLeaseDisjoint pins the exclusivity claim in docs/semantics.md §15:
-// concurrent Lease calls never return the same job. 50 goroutines each lease 4
-// from a pool of 200 available jobs, all released at once so they genuinely
-// overlap on the row locks. Every job must be handed out exactly once.
-//
-// The race detector cannot see a double lease (that would be a Postgres bug,
-// not a Go data race); only the map assertion below can. -race is still worth
-// running here because the result collection itself is shared state.
+// Concurrent Lease calls never return the same job.
 func TestLeaseDisjoint(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -165,7 +154,7 @@ func TestLeaseDisjoint(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			<-start // starting gun: everyone hits Postgres in the same instant
+			<-start // so the calls overlap on the row locks
 			jobs, err := s.Lease(ctx, []string{"q"}, perCall, 30*time.Second, fmt.Sprintf("w-%d", i))
 			if err != nil {
 				errs[i] = err // never require.* off the test goroutine
@@ -193,7 +182,6 @@ func TestLeaseDisjoint(t *testing.T) {
 		require.Equalf(t, 1, n, "job %s was leased %d times", id, n)
 	}
 
-	// And nothing was left behind or double-counted in the database either.
 	var leased, available int
 	require.NoError(t, pool.QueryRow(ctx,
 		`select count(*) filter (where state = 'leased'), count(*) filter (where state = 'available') from jobs`,
@@ -203,10 +191,7 @@ func TestLeaseDisjoint(t *testing.T) {
 	t.Logf("%d workers leased %d distinct jobs", workers, len(seen))
 }
 
-// TestPriority is the docs/semantics.md §15 row: a priority-10 job is leased
-// before a hundred priority-0 jobs. The urgent job is enqueued last, so its
-// run_at is the latest of the 101 and FIFO order would put it at the very
-// back; priority is the only thing that can pull it to the front (§9).
+// A priority-10 job enqueued after a hundred priority-0 jobs is leased first.
 func TestPriority(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -215,15 +200,12 @@ func TestPriority(t *testing.T) {
 	urgent, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", Priority: 10})
 	require.NoError(t, err)
 
-	// A one-job lease is the sharp form of the claim: of 101 leasable rows,
-	// the single row the store chooses to hand out is the urgent one.
 	got, err := s.Lease(ctx, []string{"q"}, 1, 30*time.Second, "w")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, urgent.ID, got[0].ID)
 	require.Equal(t, int16(10), got[0].Priority)
 
-	// And the rest come out behind it, in run_at order.
 	rest, err := s.Lease(ctx, []string{"q"}, 100, 30*time.Second, "w")
 	require.NoError(t, err)
 	require.Len(t, rest, len(ordinary))
@@ -233,8 +215,7 @@ func TestPriority(t *testing.T) {
 	}
 }
 
-// planNode is the part of EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) a cost test
-// reads.
+// planNode is the part of an EXPLAIN (FORMAT JSON) plan the cost tests read.
 type planNode struct {
 	NodeType     string     `json:"Node Type"`
 	RelationName string     `json:"Relation Name"`
@@ -247,9 +228,8 @@ type planNode struct {
 	Plans        []planNode `json:"Plans"`
 }
 
-// scansOf returns the scans of jobs under alias. The lease's candidate scans
-// read jobs as "jobs"; the UPDATE's own lookups of the chosen rows read it as
-// "j".
+// scansOf returns the scans of jobs under alias ("jobs" for candidates, "j"
+// for the UPDATE's lookups).
 func scansOf(n planNode, alias string) []planNode {
 	var out []planNode
 	if n.RelationName == "jobs" && n.Alias == alias {
@@ -261,16 +241,9 @@ func scansOf(n planNode, alias string) []planNode {
 	return out
 }
 
-// explainLease runs the production lease statement under EXPLAIN ANALYZE in
-// tx, checks that it still leased n jobs, and returns its candidate scans
-// with the raw plan.
-//
-// A scan's actual rows are the rows it produced, over every loop: rows that
-// SKIP LOCKED then passed over are among them, but index entries whose rows
-// were leased since the last vacuum are not, since their heap visits find
-// nothing. Buffers count both, so they are logged beside the rows. Actual Rows
-// is a per-loop mean rounded to a whole row, so totals are good to half a row
-// per loop.
+// explainLease runs leaseSQL under EXPLAIN ANALYZE in tx, checks it leased n
+// jobs, and returns its candidate scans and the raw plan. Actual Rows is a
+// rounded per-loop mean, so totals are good to half a row per loop.
 func explainLease(t *testing.T, ctx context.Context, tx pgx.Tx, queues []string, n int) (scans []planNode, raw []byte) {
 	t.Helper()
 	require.NoError(t, tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+leaseSQL,
@@ -301,9 +274,7 @@ func rowsRead(scans []planNode) float64 {
 	return total
 }
 
-// requireLeaseIndex checks that every candidate scan walks jobs_lease_idx,
-// the plan the bound depends on, as the planner chose it with sequential
-// scans allowed.
+// requireLeaseIndex checks that every candidate scan walks jobs_lease_idx.
 func requireLeaseIndex(t *testing.T, scans []planNode, raw []byte) {
 	t.Helper()
 	for _, s := range scans {
@@ -312,8 +283,7 @@ func requireLeaseIndex(t *testing.T, scans []planNode, raw []byte) {
 	}
 }
 
-// seedBacklog adds 6,000 available jobs across queues a and b, analyzed so
-// the planner sees the backlog it would see in production.
+// seedBacklog adds 6,000 available jobs across queues a and b, analyzed.
 func seedBacklog(t *testing.T, ctx context.Context) {
 	t.Helper()
 	_, err := pool.Exec(ctx, `
@@ -326,10 +296,8 @@ func seedBacklog(t *testing.T, ctx context.Context) {
 	require.NoError(t, err)
 }
 
-// A lease's candidates are at most n unlocked rows from each subscribed queue,
-// however deep the backlog. Until Session 11 it read and sorted every
-// available row in the subscribed queues on every call, so its cost grew with
-// the backlog it was meant to drain.
+// A lease reads at most n candidate rows per subscribed queue, however deep
+// the backlog.
 func TestLeaseCostDoesNotGrowWithTheBacklog(t *testing.T) {
 	ctx := ctxT(t)
 	newStore(t)
@@ -347,15 +315,14 @@ func TestLeaseCostDoesNotGrowWithTheBacklog(t *testing.T) {
 	requireLeaseIndex(t, scans, raw)
 }
 
-// Rows another lessor holds are skipped, never waited for or leased twice. The
-// scan still produces them before SKIP LOCKED passes over them, so the bound
-// is n per queue plus the rows held, which is still not the backlog.
+// Rows another lessor holds are skipped, not waited for or leased twice. The
+// scan still produces them, so the bound is n per queue plus the rows held.
 func TestLeaseCostSkipsLockedCandidates(t *testing.T) {
 	ctx := ctxT(t)
 	newStore(t)
 	seedBacklog(t, ctx)
 
-	// Another lessor holds queue a's five best candidates until the test ends.
+	// Another lessor holds queue a's five best candidates.
 	other, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer other.Rollback(ctx) //nolint:errcheck // releases the locks

@@ -18,9 +18,9 @@ var storeFailures = map[string]bool{
 
 // brokerView is what the brokers logged about a database outage.
 type brokerView struct {
-	unavailable, failed map[string]int  // answers by RPC: UNAVAILABLE, which the worker retries, or INTERNAL, which it gives up on
-	ackUnavailable      map[string]bool // job ids whose Ack some broker answered UNAVAILABLE
-	first, last         time.Time       // the first and last store failure any broker logged
+	unavailable, failed map[string]int  // by RPC: UNAVAILABLE (worker retries) or INTERNAL (worker gives up)
+	ackUnavailable      map[string]bool // job ids whose Ack was answered UNAVAILABLE
+	first, last         time.Time       // first and last store failure logged
 }
 
 func (s *stack) brokerView(brokers []string) brokerView {
@@ -53,16 +53,11 @@ func (s *stack) brokerView(brokers []string) brokerView {
 	return v
 }
 
-// TestPostgresRestartLosesNoAck takes PostgreSQL down in the middle of a run,
-// gracefully (the image's SIGINT, a fast shutdown) or by SIGKILL (the next
-// start runs crash recovery), and brings it back once six gated deliveries,
-// started before it went down, have returned from their handlers. Each gated
-// delivery's Ack therefore meets the outage. The brokers must ride it out
-// without restarting and answer every Ack, Nack and Heartbeat that met it
-// UNAVAILABLE, so the workers retry rather than give up: no job is lost and no
-// handler starts twice. That holds while each delivery still has lease left
-// when the database returns (docs/semantics.md §11.3);
-// TestAnOutageLongerThanTheLeaseReexecutes is the other side of that line.
+// TestPostgresRestartLosesNoAck stops PostgreSQL (fast shutdown or SIGKILL)
+// until six gated handlers return, so their Acks meet the outage. Brokers must
+// not restart and must answer every Ack, Nack and Heartbeat UNAVAILABLE so
+// workers retry: nothing lost, no handler started twice, while leases last
+// (§11.3; TestAnOutageLongerThanTheLeaseReexecutes covers the other side).
 func TestPostgresRestartLosesNoAck(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -114,12 +109,9 @@ func TestPostgresRestartLosesNoAck(t *testing.T) {
 	}
 }
 
-// TestAnOutageLongerThanTheLeaseReexecutes is the window §11.3 documents.
-// PostgreSQL stays down for longer than any lease, so every gated delivery's
-// Ack is retried until its lease runs out, the worker gives the delivery up
-// and says so, and the job runs again once the database is back. Every job
-// still completes, and every repeated start is one its worker logged giving
-// up.
+// TestAnOutageLongerThanTheLeaseReexecutes is the §11.3 window: PostgreSQL
+// outlasts the lease, so gated deliveries are given up and rerun. Every job
+// still completes, and every repeat is one its worker logged giving up.
 func TestAnOutageLongerThanTheLeaseReexecutes(t *testing.T) {
 	down := durationSetting(t, "HOPPER_CHAOS_LONG_OUTAGE", 40*time.Second)
 	s := up(t, "long-outage")

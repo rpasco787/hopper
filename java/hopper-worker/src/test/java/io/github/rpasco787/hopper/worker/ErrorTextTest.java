@@ -51,8 +51,7 @@ class ErrorTextTest {
 
     @Test
     void sanitizeError_cutsAtARuneBoundary() {
-        // Two-byte runes make the cut point land mid-rune: the budget before the suffix is
-        // 4081 bytes, an odd number of bytes into a string of 2-byte runes.
+        // The 4081-byte budget before the suffix lands mid-rune in 2-byte runes.
         String got = ErrorText.sanitize("é".repeat(MAX));
         assertValid(got, "a cut inside a rune would be rejected by Postgres");
         assertTrue(bytes(got) <= MAX);
@@ -69,8 +68,7 @@ class ErrorTextTest {
 
     @Test
     void sanitizeError_sanitizesBeforeMeasuring() {
-        // Lone surrogates become 3-byte replacement characters, so a string under the limit
-        // crosses it during sanitizing and must still come out valid and bounded.
+        // Lone surrogates become 3-byte replacements, pushing this string over the limit.
         String got = ErrorText.sanitize("\uD800".repeat(MAX - 1));
         assertValid(got, "valid");
         assertTrue(bytes(got) <= MAX);

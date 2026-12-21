@@ -4,10 +4,8 @@ import java.time.Duration;
 import java.util.Map;
 
 /**
- * Go's {@code time.Duration} text, so the example worker reads the same configuration as
- * cmd/worker ({@code HOPPER_LEASE_DURATION=30s}) and logs durations the way Go does. A port of
- * {@code time.ParseDuration} and {@code Duration.String}, unsigned arithmetic included, with
- * Go's error messages.
+ * A port of Go's {@code time.ParseDuration} and {@code Duration.String}, error messages
+ * included, so Java workers read and log durations as the Go ones do.
  */
 public final class GoDuration {
     private static final long NS = 1L;
@@ -24,9 +22,7 @@ public final class GoDuration {
     private GoDuration() {}
 
     /**
-     * Parses a duration string such as "300ms", "-1.5h" or "2h45m": a possibly signed sequence
-     * of decimal numbers, each with an optional fraction and a unit suffix. Valid units are
-     * "ns", "us" (or "µs"), "ms", "s", "m" and "h".
+     * Parses a duration such as "300ms", "-1.5h" or "2h45m"; units are ns, us (µs), ms, s, m, h.
      *
      * @throws IllegalArgumentException with Go's message, such as {@code time: invalid duration "x"}
      */
@@ -53,7 +49,6 @@ public final class GoDuration {
             if (!(c == '.' || (c >= '0' && c <= '9'))) {
                 throw invalid(text);
             }
-            // The integer part.
             int start = i;
             long v = 0; // unsigned
             while (i < s.length() && isDigit(s.charAt(i))) {
@@ -67,7 +62,6 @@ public final class GoDuration {
                 i++;
             }
             boolean pre = i != start;
-            // The fraction.
             long f = 0;
             double scale = 1;
             boolean post = false;
@@ -98,7 +92,6 @@ public final class GoDuration {
             if (!pre && !post) {
                 throw invalid(text);
             }
-            // The unit.
             int unitStart = i;
             while (i < s.length() && s.charAt(i) != '.' && !isDigit(s.charAt(i))) {
                 i++;

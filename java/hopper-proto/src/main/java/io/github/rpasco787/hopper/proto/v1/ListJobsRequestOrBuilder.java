@@ -73,10 +73,8 @@ public interface ListJobsRequestOrBuilder extends
 
   /**
    * <pre>
-   * limit is the page size. 0 takes the default of 100 and anything above 1000
-   * is clamped to 1000; negative is InvalidArgument. A page whose messages
-   * exceed the 4 MiB transport ceiling fails with ResourceExhausted, so a
-   * caller listing jobs with large payloads should request a smaller limit.
+   * limit: 0 means 100, max 1000. A page over 4 MiB fails with
+   * ResourceExhausted; use a smaller limit for large payloads.
    * </pre>
    *
    * <code>int32 limit = 3 [json_name = "limit"];</code>
@@ -86,8 +84,8 @@ public interface ListJobsRequestOrBuilder extends
 
   /**
    * <pre>
-   * page_token is the last ID on the previous page; ordering is by ID,
-   * not exact created_at or commit order. Pages are not a database snapshot.
+   * page_token is the last ID of the previous page. Pages are ordered by ID and
+   * are not a snapshot.
    * </pre>
    *
    * <code>string page_token = 4 [json_name = "pageToken"];</code>
@@ -96,8 +94,8 @@ public interface ListJobsRequestOrBuilder extends
   java.lang.String getPageToken();
   /**
    * <pre>
-   * page_token is the last ID on the previous page; ordering is by ID,
-   * not exact created_at or commit order. Pages are not a database snapshot.
+   * page_token is the last ID of the previous page. Pages are ordered by ID and
+   * are not a snapshot.
    * </pre>
    *
    * <code>string page_token = 4 [json_name = "pageToken"];</code>

@@ -10,13 +10,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// Store is the part of store.Store the scheduler needs. Declaring it here
-// rather than importing the whole interface keeps the loop testable against a
-// fake and documents exactly what a scheduler is allowed to do.
-//
-// Now, UpsertSchedule and DeleteSchedulesExcept are declared now and used
-// starting in the task that adds reconciliation; the interface is the
-// scheduler's whole store contract and is not worth editing twice.
+// Store is the part of store.Store the scheduler needs.
 type Store interface {
 	TryLeadership(ctx context.Context, ttl time.Duration) (store.Leadership, error)
 	DueSchedules(ctx context.Context, limit int) ([]store.CronSchedule, time.Time, error)
@@ -29,31 +23,26 @@ type Store interface {
 
 var _ Store = (store.Store)(nil)
 
-// errBadSchedule marks a schedule that cannot be fired this pass: an
-// unparseable cron_expr or timezone, or a next occurrence that would not
-// advance past the tick that just fired. It is logged once per term
-// (docs/plans decision 8) and, unlike a store error, never ends the term: the
-// other schedules are not at fault for one bad row.
+// errBadSchedule marks a schedule that cannot be fired (bad expression or
+// timezone, or a next occurrence that does not advance). Unlike a store error
+// it never ends the term.
 var errBadSchedule = errors.New("scheduler: bad schedule")
 
 // Scheduler fires cron schedules while it holds leadership. Every broker runs
 // one; at most one is active. See docs/semantics.md §13.
 type Scheduler struct {
 	Store Store
-	// Interval paces both leadership retry and, while leading, the tick.
-	// Default 5s. A schedule fires within roughly one interval of its tick.
+	// Interval paces leadership retry and, while leading, the tick. Default 5s.
 	Interval time.Duration
-	// LeaderTTL is how long this scheduler's database session may run no
-	// statement before PostgreSQL ends it and frees the role
-	// (store.Store.TryLeadership): the bound on a silent leader. Zero takes
-	// DefaultLeaderTTL(Interval). Anything under three intervals is raised to
-	// three, because a healthy leader can be idle on its session for up to two.
+	// LeaderTTL bounds a silent leader: how long its session may run no
+	// statement before PostgreSQL frees the role (store.Store.TryLeadership).
+	// Zero means DefaultLeaderTTL(Interval); it is raised to at least three
+	// intervals, since a healthy leader can be idle for up to two.
 	LeaderTTL time.Duration
 	BatchSize int // default 100
 	Logger    *slog.Logger
-	// Definitions, when non-empty, are reconciled into cron_schedules at the
-	// start of every term and are authoritative: names outside the set are
-	// pruned. Empty means the table is managed elsewhere and left alone.
+	// Definitions, when non-empty, are reconciled into cron_schedules each term
+	// and are authoritative: other names are pruned. Empty leaves the table alone.
 	Definitions []Definition
 }
 
@@ -64,12 +53,11 @@ func (s *Scheduler) interval() time.Duration {
 	return s.Interval
 }
 
-// minLeaderTTL is the floor under DefaultLeaderTTL, so a fast test interval
-// doesn't make a loaded machine's slow statement look like a silent leader.
+// minLeaderTTL keeps a fast test interval from making a slow statement look
+// like a silent leader.
 const minLeaderTTL = 3 * time.Second
 
-// DefaultLeaderTTL is the leader TTL for a scheduler interval: three
-// intervals, and never under three seconds (docs/semantics.md §13).
+// DefaultLeaderTTL is three intervals, at least three seconds.
 func DefaultLeaderTTL(interval time.Duration) time.Duration {
 	return max(3*interval, minLeaderTTL)
 }
@@ -81,17 +69,13 @@ func (s *Scheduler) leaderTTL() time.Duration {
 	return max(s.LeaderTTL, 3*s.interval())
 }
 
-// stepTimeout bounds each store call in a term: a third of the leader TTL.
-// A healthy leader runs a statement on its session at least every pass plus
-// one wait, at most two steps, so it never comes near the TTL; a cut-off
-// leader's last pass ends within a step of its last answered Check, and its
-// next Check fails within two, a step before PostgreSQL can free the role
-// (docs/semantics.md §13).
+// stepTimeout bounds each store call in a term at a third of the leader TTL,
+// so a cut-off leader's Check fails a step before PostgreSQL frees the role
+// (argument in docs/semantics.md §13).
 func (s *Scheduler) stepTimeout() time.Duration {
 	return s.leaderTTL() / 3
 }
 
-// within runs f with a context that ends step from now, or when ctx does.
 func within(ctx context.Context, step time.Duration, f func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, step)
 	defer cancel()
@@ -112,8 +96,7 @@ func (s *Scheduler) logger() *slog.Logger {
 	return s.Logger
 }
 
-// Run attempts a term, then waits one interval or the context, until ctx is
-// cancelled. It mirrors sweep.Loop.Run's shape: try work, then wait.
+// Run attempts a term every interval until ctx is cancelled.
 func (s *Scheduler) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.interval())
 	defer ticker.Stop()
@@ -124,7 +107,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case errors.Is(err, store.ErrNotLeader):
-			// Ordinary contention: another replica leads. Retry next interval.
+			// Another replica leads.
 		case err != nil:
 			s.logger().ErrorContext(ctx, "scheduler term ended", "err", err)
 		}
@@ -137,17 +120,11 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 }
 
-// term acquires leadership, reconciles Definitions when there are any, and
-// runs Check -> pass -> wait until leadership is lost, a store error occurs,
-// or ctx is cancelled (docs/plans decision 11). A reconcile failure ends the
-// term before the first pass, so a half-applied configuration never fires.
-//
-// Every store call runs under stepTimeout: the attempt, the reconciliation,
-// each Check, each pass and the release. Running out of time is a store
-// error like any other, so a leader cut off from PostgreSQL ends its term
-// instead of waiting on TCP. Release runs on a context.WithoutCancel
-// derivative, so a cancelled Run still releases rather than depending on the
-// session dying on its own.
+// term acquires leadership, reconciles, then runs Check -> pass -> wait until
+// leadership is lost, a store error occurs, or ctx ends. A reconcile failure
+// ends the term before any pass fires. Every store call runs under
+// stepTimeout; Release ignores ctx cancellation so a cancelled Run still
+// releases.
 func (s *Scheduler) term(ctx context.Context) error {
 	ttl, step := s.leaderTTL(), s.stepTimeout()
 	var lead store.Leadership
@@ -175,8 +152,7 @@ func (s *Scheduler) term(ctx context.Context) error {
 		}
 	}
 
-	// Suppresses repeated bad-schedule log lines within this term; recreated
-	// per term so a restarted term reports the problem again (decision 8).
+	// Dedups bad-schedule warnings; per term so a new term warns again.
 	warned := map[string]string{}
 
 	ticker := time.NewTicker(s.interval())
@@ -197,17 +173,9 @@ func (s *Scheduler) term(ctx context.Context) error {
 	}
 }
 
-// reconcile applies Definitions to cron_schedules: upsert every definition,
-// then prune every other name. Upsert comes first because a prune that ran
-// first would delete a row this same pass is about to recreate, losing its
-// pending tick.
-//
-// Every NextRunAt is computed from one read of the database clock, never
-// time.Now (decision 6). The value reaches the table only for a new row or
-// one whose cron_expr or timezone changed — UpsertSchedule keeps the stored
-// tick otherwise — so this clock decides a schedule's first tick, which is
-// the one instant DueSchedules never judges. Reading it once means a long
-// reconciliation cannot spread one configuration across a moving now.
+// reconcile upserts every definition, then prunes other names (upsert first,
+// so no pending tick is lost). NextRunAt comes from one read of the database
+// clock, never time.Now; it only applies to new rows or changed expressions.
 func (s *Scheduler) reconcile(ctx context.Context) error {
 	dbNow, err := s.Store.Now(ctx)
 	if err != nil {
@@ -241,10 +209,8 @@ func (s *Scheduler) reconcile(ctx context.Context) error {
 	return nil
 }
 
-// pass reads exactly one batch of due schedules and fires each. It must not
-// loop internally to drain a backlog larger than BatchSize: that bound is
-// what makes the check at the top of the next iteration close the window a
-// displaced leader could otherwise keep writing into (decision 11).
+// pass fires exactly one batch of due schedules. Don't loop to drain a
+// backlog: the Check before each pass bounds what a displaced leader writes.
 func (s *Scheduler) pass(ctx context.Context, warned map[string]string) error {
 	due, dbNow, err := s.Store.DueSchedules(ctx, s.batchSize())
 	if err != nil {
@@ -261,14 +227,10 @@ func (s *Scheduler) pass(ctx context.Context, warned map[string]string) error {
 	return nil
 }
 
-// fire implements decision 4 in order: enqueue the due tick, then advance
-// past it. next is computed from dbNow, never time.Now, so a broker whose
-// clock trails the database's cannot manufacture a backfill (decision 6).
-//
-// The next-occurrence guard runs before either statement: a schedule whose
-// computed next does not strictly advance past the tick it is about to fire
-// is treated as bad and produces neither an Enqueue nor an AdvanceSchedule
-// call, the same as an unparseable expression (decision 7, decision 8).
+// fire enqueues the due tick, then advances past it. next comes from dbNow,
+// not time.Now, so a lagging broker clock cannot cause a backfill. A schedule
+// whose next does not advance past the tick is skipped as bad before either
+// statement.
 func (s *Scheduler) fire(ctx context.Context, cs store.CronSchedule, dbNow time.Time, warned map[string]string) error {
 	spec, err := ParseSpec(cs.CronExpr, cs.Timezone)
 	if err != nil {
@@ -306,17 +268,13 @@ func (s *Scheduler) fire(ctx context.Context, cs store.CronSchedule, dbNow time.
 		return fmt.Errorf("scheduler: advance %s: %w", cs.Name, err)
 	}
 	if !ok {
-		// A zombie leader's advance names a tick the new leader already
-		// advanced past; matching no row is the safe outcome (decision 3),
-		// not an error, so the next pass simply re-reads the row.
+		// Another leader already advanced past this tick; not an error.
 		s.logger().WarnContext(ctx, "scheduler stale advance", "schedule", cs.Name, "tick", cs.NextRunAt)
 	}
 	return nil
 }
 
-// skipBadSchedule logs a skipped schedule once per (name, cron_expr,
-// timezone) per leadership term. An unconditional log line every pass would
-// bury everything else in the broker's output (decision 8).
+// skipBadSchedule warns once per (name, cron_expr, timezone) per term.
 func (s *Scheduler) skipBadSchedule(ctx context.Context, cs store.CronSchedule, warned map[string]string, cause error) {
 	sig := cs.CronExpr + "|" + cs.Timezone
 	if warned[cs.Name] == sig {

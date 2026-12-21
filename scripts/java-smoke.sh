@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Smoke runs of the Java client and worker against the Compose stack, for
-# Phase 3a and 3b (docs/plans/2026-11-23-phase-3a-3b.md, Tasks 9 and 20).
-# One stage per call:
+# Smoke runs of the Java client and worker against the Compose stack, one stage per call:
 #   up | client | worker-smoke | undisturbed | sigterm | cancel | abandon | down
-# It uses its own Compose project, so it never touches a development stack,
-# but it publishes the broker on 127.0.0.1:9090: run one stack at a time.
+# Own Compose project, but it binds 127.0.0.1:9090: run one stack at a time.
 # Evidence goes to $OUT.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"

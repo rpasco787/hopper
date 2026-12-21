@@ -7,10 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Prober checks one database over a session of its own, outside any pool, so
-// a pool busy with real work never makes a healthy shard look down
-// (docs/design/sharding.md). It is not safe for concurrent use: one goroutine
-// probes.
+// Prober checks one database over its own session, outside any pool, so a busy
+// pool never makes a healthy shard look down. Not safe for concurrent use.
 type Prober struct {
 	cfg  *pgx.ConnConfig
 	conn *pgx.Conn

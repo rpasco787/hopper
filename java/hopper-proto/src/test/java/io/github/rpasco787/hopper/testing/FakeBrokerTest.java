@@ -31,15 +31,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
-/**
- * Ports of worker/transport_test.go's harness tests. They check the test broker
- * and the stream-control interceptor themselves, so that every later test can
- * trust what they report. Each Go test's comment is kept on its Java port.
- *
- * <p>Streams are driven through the generated async stub with a {@link Events}
- * observer, the counterpart of the Go tests' {@code subscribe} and
- * {@code creditMsg} helpers.
- */
+/** Ports of worker/transport_test.go's harness tests: the fake broker and StreamControl themselves. */
 class FakeBrokerTest {
     private static final Duration BARRIER = Duration.ofSeconds(10);
 
@@ -142,8 +134,7 @@ class FakeBrokerTest {
             List<AckRequest> acks = broker.ackRequests();
             assertEquals(1, acks.size());
             assertEquals(id, acks.get(0).getId());
-            // Protos are immutable, so a snapshot cannot be tampered with; what
-            // matters is that it is a snapshot, not a view of the live record.
+            // A snapshot, not a view of the live record.
             assertThrows(UnsupportedOperationException.class, () -> acks.add(AckRequest.getDefaultInstance()));
             stub.ack(AckRequest.newBuilder().setId("later").setLeaseId(leaseId).build());
             assertEquals(1, acks.size(), "snapshots are copies");
@@ -183,8 +174,7 @@ class FakeBrokerTest {
             requests.onCompleted();
             s.awaitEOF(BARRIER);
 
-            // The default script treats EOF as a clean end, so the client sees
-            // the stream finish rather than an error.
+            // The default script ends cleanly on EOF.
             events.completed();
         }
     }
@@ -235,8 +225,7 @@ class FakeBrokerTest {
     @Test
     void nonresponsiveHalfCloseStillRespectsCancellation() throws Exception {
         try (FakeBroker broker = FakeBroker.start()) {
-            // A script that deliberately ignores the client's half-close, the way
-            // a broker wedged on a database call would.
+            // Ignores the half-close, like a broker wedged on a database call.
             BlockingQueue<Boolean> observed = new LinkedBlockingQueue<>();
             broker.onLease((stream, ctx) -> {
                 try (Gate never = new Gate()) {
@@ -306,12 +295,8 @@ class FakeBrokerTest {
     }
 
     /**
-     * Go's Send returns the injected error itself. grpc-java's request observer
-     * reports a failed write on the response observer, so the injected status
-     * arrives there. The Go test's {@code started == 0} cannot be asserted: the
-     * call's headers have already gone out, so the broker may have begun the
-     * handler. "A failed Send delivers nothing" is asserted as: no subscription
-     * ever reached the broker.
+     * The injected status arrives on the response observer. Unlike Go, started may be 1 (headers
+     * went out), so "delivers nothing" means no subscription reached the broker.
      */
     @Test
     void streamControlFailsASend() {
@@ -342,9 +327,8 @@ class FakeBrokerTest {
             StreamObserver<LeaseJobsRequest> requests = subscribe(channel, events, subscription(0));
             FakeStream s = broker.awaitStream(BARRIER);
 
-            // From here, a Send reaches the broker and only then blocks. That is
-            // the ordering the SDK has to survive: the answer to a credit message
-            // can arrive while the code that sent it is still inside Send.
+            // A Send reaches the broker, then blocks: the SDK must survive a reply
+            // arriving while its sender is still inside Send.
             ctl.onSend((message, forward) -> {
                 forward.run();
                 gate.await(Context.current());

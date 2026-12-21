@@ -14,7 +14,6 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// batchCalls are the two batch statements, as one call each.
 func batchCalls(s *Store, ref store.LeaseRef) map[string]func(context.Context) error {
 	return map[string]func(context.Context) error{
 		"AckMany": func(ctx context.Context) error { return s.AckMany(ctx, []store.LeaseRef{ref})[0] },
@@ -24,8 +23,7 @@ func batchCalls(s *Store, ref store.LeaseRef) map[string]func(context.Context) e
 	}
 }
 
-// silentServer accepts connections and never answers, as a stopped
-// container's address does to a dial with no deadline of its own.
+// silentServer accepts connections and never answers, like a stopped container.
 func silentServer(t *testing.T) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -54,8 +52,7 @@ func silentServer(t *testing.T) string {
 	return lis.Addr().String()
 }
 
-// heldPool is a one-connection pool over the test database whose only
-// connection is taken for the whole test.
+// heldPool is a one-connection pool whose connection is held for the whole test.
 func heldPool(t *testing.T, ctx context.Context) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -70,10 +67,8 @@ func heldPool(t *testing.T, ctx context.Context) *pgxpool.Pool {
 	return p
 }
 
-// TestABatchWhoseDialHangsAnswersUnavailableWithinTheBound: a batch's flight
-// is shared, so a dial to a database that has gone must free it at the
-// acquire bound, not at the 5 s connect timeout that equals the worker's own
-// attempt deadline (docs/semantics.md §11.3).
+// TestABatchWhoseDialHangsAnswersUnavailableWithinTheBound: a batch flight is
+// freed at the acquire bound, not the 5 s connect timeout (docs/semantics.md §11.3).
 func TestABatchWhoseDialHangsAnswersUnavailableWithinTheBound(t *testing.T) {
 	cfg, err := pgxpool.ParseConfig("postgres://hopper@" + silentServer(t) + "/hopper?sslmode=disable&connect_timeout=5")
 	require.NoError(t, err)
@@ -95,9 +90,8 @@ func TestABatchWhoseDialHangsAnswersUnavailableWithinTheBound(t *testing.T) {
 	}
 }
 
-// TestABatchWithNoConnectionFreeAnswersUnavailableWithinTheBound: a pool
-// that can't hand out a connection within the bound gets the same answer,
-// and nothing is applied, because nothing was sent.
+// TestABatchWithNoConnectionFreeAnswersUnavailableWithinTheBound: an exhausted
+// pool answers UNAVAILABLE at the bound and applies nothing.
 func TestABatchWithNoConnectionFreeAnswersUnavailableWithinTheBound(t *testing.T) {
 	ctx := ctxT(t)
 	shared := newStore(t)
@@ -117,9 +111,8 @@ func TestABatchWithNoConnectionFreeAnswersUnavailableWithinTheBound(t *testing.T
 	}
 }
 
-// TestACallerDeadlineInsideTheBoundStaysTheCallers: a caller that stops
-// waiting before the bound gets its own deadline back, not UNAVAILABLE
-// (errors.go: cancellation and deadlines belong to the caller).
+// TestACallerDeadlineInsideTheBoundStaysTheCallers: a caller deadline before
+// the bound comes back as the caller's own error, not UNAVAILABLE.
 func TestACallerDeadlineInsideTheBoundStaysTheCallers(t *testing.T) {
 	ctx := ctxT(t)
 	shared := newStore(t)

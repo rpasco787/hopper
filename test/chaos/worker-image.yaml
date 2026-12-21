@@ -1,18 +1,13 @@
-# Merged over docker-compose.yml and compose.yaml only when
-# HOPPER_CONFORMANCE_WORKER names a worker image (stack_test.go,
-# docs/design/conformance.md). The worker service then runs that image, which
-# the suite never builds, instead of the Go worker built from the tree.
-# worker-go is the Go worker built from the tree, which only the mixed fleet
-# starts. Relative paths resolve against the first file's directory, the
-# repository root.
+# Merged only when HOPPER_CONFORMANCE_WORKER names a worker image: the worker
+# service runs that (never built) image. worker-go is the tree's Go worker,
+# started only by the mixed fleet. Relative paths resolve against the repo root.
 services:
   worker:
     build: !reset null
     image: ${HOPPER_CONFORMANCE_WORKER:?set by the conformance suite}
     pull_policy: never
-    # The Java image sizes its heap at 75% of the memory it sees
-    # (-XX:MaxRAMPercentage=75); unlimited, that is the whole Docker VM, for
-    # every worker. Phase 3c's measurement settled this value (D9).
+    # The Java image sizes its heap at 75% of visible memory; unlimited, that
+    # is the whole Docker VM per worker.
     mem_limit: ${HOPPER_CONFORMANCE_WORKER_MEMORY:-384m}
   worker-go:
     build:

@@ -34,12 +34,9 @@ func (s *Store) each(f func(i int, sh Shard) error) error {
 
 func compareID(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
 
-// ListJobs asks every shard for the page after the cursor and keeps the first
-// limit rows of the merge. One cursor serves every shard because PostgreSQL
-// orders uuid bytewise, which is one total order across shards: each shard's
-// page holds every row of the global page that it owns. A shard that fails
-// fails the call, since a page missing a shard would skip its rows
-// (docs/design/sharding.md).
+// ListJobs merges every shard's page and keeps the first limit. One cursor
+// works because uuids order bytewise. A failing shard fails the call, since
+// a page missing a shard would skip rows.
 func (s *Store) ListJobs(ctx context.Context, queue string, states []store.State, limit int, after *uuid.UUID) ([]store.Job, error) {
 	pages := make([][]store.Job, len(s.shards))
 	if err := s.each(func(i int, sh Shard) (err error) {
@@ -89,9 +86,8 @@ func (s *Store) Purge(ctx context.Context, ids []uuid.UUID) (int, error) {
 	return s.byShard(ids, func(sh Shard, part []uuid.UUID) (int, error) { return sh.Purge(ctx, part) })
 }
 
-// byShard runs f on each shard with its own ids, all at once, and returns the
-// total and the first failure. An id that names no shard is ignored, as each
-// shard ignores ids that are not dead.
+// byShard runs f concurrently on each shard with its own ids. An id that
+// names no shard is ignored, as shards ignore ids that are not dead.
 func (s *Store) byShard(ids []uuid.UUID, f func(Shard, []uuid.UUID) (int, error)) (int, error) {
 	groups := make([][]uuid.UUID, len(s.shards))
 	for _, id := range ids {
@@ -111,10 +107,7 @@ func (s *Store) byShard(ids []uuid.UUID, f func(Shard, []uuid.UUID) (int, error)
 	return int(total.Load()), err
 }
 
-// PromoteDue, ReapExpiredLeases and DeleteFinished visit each shard in turn
-// with what is left of limit, so "up to limit" still holds. cmd/broker runs
-// each sweep per shard instead, so one shard's outage never holds up
-// another's; these make the sharded store a whole store.Store.
+// The sweeps visit shards in turn with the remaining limit; they just complete store.Store.
 
 func (s *Store) PromoteDue(ctx context.Context, limit int) (int, error) {
 	return s.sweep(limit, func(sh Shard, n int) (int, error) { return sh.PromoteDue(ctx, n) })
@@ -144,10 +137,9 @@ func (s *Store) sweep(limit int, f func(Shard, int) (int, error)) (int, error) {
 	return total, errors.Join(errs...)
 }
 
-// AckMany and ExtendLeaseMany split their inputs by shard and run each part
-// at once. The broker already keeps one batcher per shard, so in practice
-// each call has one part. An item whose ID names no shard is ErrNotApplied,
-// and the broker's one-row call then names it NotFound.
+// AckMany and ExtendLeaseMany split inputs by shard and run the parts
+// concurrently. An ID naming no shard is ErrNotApplied; the one-row retry
+// then reports NotFound.
 func (s *Store) AckMany(ctx context.Context, refs []store.LeaseRef) []error {
 	return confirmMany(s, refs, func(r store.LeaseRef) uuid.UUID { return r.ID },
 		func(sh Shard, part []store.LeaseRef) []error { return sh.AckMany(ctx, part) })
@@ -195,9 +187,8 @@ func confirmMany[T any](s *Store, items []T, id func(T) uuid.UUID, run func(Shar
 	return out
 }
 
-// Announce sends on one healthy shard, moving on if it fails. Every broker
-// listens on every shard (Listeners), so any one reaches all of them, and
-// rotating spreads NOTIFY's server-wide commit lock across shards.
+// Announce sends on one healthy shard, moving on if it fails. Brokers listen
+// on every shard, so one suffices; rotating spreads NOTIFY's commit lock.
 func (s *Store) Announce(ctx context.Context, queues []string) error {
 	if len(queues) == 0 {
 		return nil

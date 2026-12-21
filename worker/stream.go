@@ -18,26 +18,19 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// errOverDelivery ends a stream that sent more jobs than it was given credit
-// for. The excess job is not started and not counted: the alternative is to
-// manufacture a token, which would break the one bound the worker promises.
+// errOverDelivery ends a stream that sent more jobs than it had credit for.
+// The excess job is not started: running it would exceed Concurrency.
 var errOverDelivery = errors.New("worker: the broker exceeded the credit it was given")
 
-// errStreamClosed is the cause recorded when a stream ended without a failure:
-// the broker answered the half-close, or sent its final status cleanly.
+// errStreamClosed is the cause recorded when a stream ended without a failure.
 var errStreamClosed = errors.New("worker: lease stream closed")
 
-// capacity is the worker's fixed pool of concurrency tokens. At any moment
-// every token is in exactly one of three places:
+// capacity is the worker's fixed pool of concurrency tokens. Invariant:
 //
 //	free tokens + credit outstanding on the stream + active deliveries = Concurrency
 //
-// A token held by a delivery covers everything that delivery does — validating
-// the lease, running the handler, and confirming the outcome — because a job
-// whose outcome is still unknown has not freed a slot for anything else. That
-// includes a handler that ignored its cancellation: it keeps its token until it
-// returns, since letting a new handler start in its place is exactly how a
-// worker ends up running more jobs than it said it would.
+// A delivery holds its token through validation, handler and confirmation,
+// including a handler that ignored cancellation, until it returns.
 type capacity struct {
 	free chan struct{}
 	size int
@@ -65,10 +58,8 @@ func (c *capacity) takeAll() int {
 	}
 }
 
-// release returns one token. Releasing more than were taken is an accounting
-// bug in the SDK rather than anything a deployment can cause, so it is logged
-// loudly and dropped: raising the ceiling instead would be a silent breach of
-// the concurrency limit the caller configured.
+// release returns one token. An over-release is an SDK bug: logged and
+// dropped rather than raising the concurrency ceiling.
 func (c *capacity) release() {
 	select {
 	case c.free <- struct{}{}:
@@ -77,53 +68,39 @@ func (c *capacity) release() {
 	}
 }
 
-// delivery is one validated job off the stream, with everything the SDK needs
-// to own its lease.
+// delivery is one validated job off the stream.
 type delivery struct {
 	job     Job
 	leaseID uuid.UUID
-	// grant is lease_expires - leased_at: how long the broker gave this
-	// delivery. It is clock-skew independent because both instants come from
-	// the same database clock. It is *not* the time remaining at receipt —
-	// nothing in the message can say that — which is why the SDK either
-	// matches the delivery to the credit that bought it or confirms ownership
-	// with a heartbeat before starting a handler.
+	// grant is lease_expires - leased_at (DB clock, skew-free), not the time
+	// remaining at receipt.
 	grant time.Duration
-	// receivedAt is the local monotonic instant this delivery was read off the
-	// stream. Acquisition is budgeted from here.
+	// receivedAt is the local monotonic receipt time.
 	receivedAt time.Time
-	// creditSentAt is the local monotonic instant the credit unit this
-	// delivery was matched to was handed to the transport; zero if that unit
-	// was never sent. The broker leased this row after receiving that unit
-	// (docs/design/credit-anchored-freshness.md).
+	// creditSentAt is when the matched credit was sent; zero if never sent.
 	creditSentAt time.Time
-	// handler is nil when nothing is registered for this queue. Such a job is
-	// nacked unstarted rather than dropped.
+	// handler is nil when no handler is registered; the job is nacked unstarted.
 	handler HandlerFunc
 }
 
-// acquisitionBudget is how long this delivery may spend proving it still holds
-// its lease. It is fixed at receipt rather than recomputed per attempt, so a
-// slow broker cannot walk a delivery forward indefinitely: at worst the whole
-// grant is spent trying, and then the job is left to be redelivered.
+// acquisitionBudget is the deadline for proving lease ownership. It is fixed
+// at receipt so a slow broker cannot extend it.
 func (d *delivery) acquisitionBudget() time.Time {
 	return d.receivedAt.Add(d.grant - safetyMargin(d.grant))
 }
 
-// deliveryRunner owns a delivery from dispatch to completion. It is a field on
-// Worker so tests can substitute a controlled runner without a fake broker
-// having to stage a whole execution.
+// deliveryRunner owns a delivery from dispatch to completion.
 type deliveryRunner func(lc *lifecycle, wk *work, rpc hopperv1.HopperServiceClient, d *delivery)
 
-// creditSend is n units of credit and the instant just before the message
-// carrying them was handed to Send; zero for units reserved but never sent.
+// creditSend is n units of credit and the instant just before their Send;
+// zero for units reserved but never sent.
 type creditSend struct {
 	at time.Time
 	n  int
 }
 
-// session is one lease stream and its accounting. A new stream is a new
-// session; deliveries from the old one keep running and keep their tokens.
+// session is one lease stream and its accounting. Deliveries from an old
+// session keep running and keep their tokens.
 type session struct {
 	w    *Worker
 	lc   *lifecycle
@@ -134,24 +111,18 @@ type session struct {
 	stream hopperv1.HopperService_LeaseJobsClient
 
 	mu sync.Mutex
-	// outstanding is credit the broker may still spend on this stream. It is
-	// incremented before a Send, so a delivery that arrives before that Send
-	// returns still has accounting behind it.
+	// outstanding is credit the broker may still spend. Incremented before a
+	// Send, so a delivery racing that Send is already accounted for.
 	outstanding int
 	delivered   int
 	reconciled  bool
-	// sends holds, oldest first, the send instant of every unit of credit
-	// reserved on this stream and not yet matched to a delivery. It always
-	// totals outstanding.
+	// sends holds unmatched credit, oldest first; it always totals outstanding.
 	sends []creditSend
 }
 
 // run holds one stream until it ends, then returns the reason.
 func (s *session) run() error {
-	// The stream context exists before LeaseJobs can block on it, so a forced
-	// shutdown during establishment cancels the attempt rather than waiting
-	// for it. It descends from the force context, which is what lets the
-	// deadline reach the transport even when the send owner is stuck.
+	// Derived from forceCtx so the shutdown deadline reaches the transport.
 	streamCtx, cancel := context.WithCancelCause(s.lc.forceCtx)
 	defer cancel(errStreamClosed)
 
@@ -161,9 +132,8 @@ func (s *session) run() error {
 	}
 	s.stream = stream
 
-	// Advertise only what is free now. After a reconnect that is Concurrency
-	// minus the handlers still running from the previous stream, whose leases
-	// this new stream does not revoke.
+	// Advertise only what is free: after a reconnect, handlers from the
+	// previous stream still hold tokens.
 	initial := s.pool.takeAll()
 	s.reserve(initial, time.Now())
 	sub := &hopperv1.Subscription{
@@ -177,19 +147,13 @@ func (s *session) run() error {
 	if err := stream.Send(&hopperv1.LeaseJobsRequest{
 		Msg: &hopperv1.LeaseJobsRequest_Subscribe{Subscribe: sub},
 	}); err != nil {
-		// No reader exists yet, so this reservation can only be returned here.
-		// reconcile is idempotent, so the teardown path below cannot double it.
+		// No reader yet, so return the reservation here (reconcile is idempotent).
 		s.reconcile()
 		return s.fail(fmt.Errorf("worker: subscribe: %w", err))
 	}
 	s.log.Info("lease stream opened", "queues", sub.GetQueues(), "credit", initial)
 
-	// Each side ends the stream with its own reason when it stops, so whichever
-	// stopped first is the reason the session ended and the other's error is
-	// the consequence. Without this the survivor blocks: a reader that failed
-	// leaves the writer waiting for a token that will never buy anything, and a
-	// writer that failed leaves the reader on a stream that can never produce
-	// another job.
+	// The first side to stop names the cause and unblocks the other.
 	readDone := make(chan error, 1)
 	go func() {
 		err := s.read()
@@ -200,9 +164,7 @@ func (s *session) run() error {
 	if err := s.write(streamCtx); err != nil {
 		cancel(err)
 	}
-	// Wait for the final status where there is one. A broker that never answers
-	// the half-close is bounded by the shared deadline, not by a second timeout
-	// of its own.
+	// A broker that ignores the half-close is bounded by the shutdown deadline.
 	<-readDone
 	s.reconcile()
 	s.log.Info("lease stream closed", "delivered", s.deliveryCount())
@@ -214,10 +176,8 @@ func (s *session) run() error {
 	return s.fail(cause)
 }
 
-// fail reports err unless the SDK's own forced shutdown caused it. A transport
-// the deadline cancelled did not fail; it was stopped on purpose, and saying
-// otherwise would turn every abandoned shutdown into a spurious consume error
-// alongside the abandonment that actually describes what happened.
+// fail reports err unless the SDK's own forced shutdown caused it; the
+// abandonment error already describes that case.
 func (s *session) fail(err error) error {
 	if s.lc.forceCtx.Err() != nil {
 		s.log.Debug("lease stream ended by forced shutdown", "cause", err)
@@ -242,9 +202,8 @@ func (s *session) read() error {
 	}
 }
 
-// accept turns one message into a running delivery, or explains why it cannot.
-// It never makes a network call: the reader must stay free to observe the next
-// message, including the EOF that ends the stream.
+// accept turns one message into a running delivery. It makes no network call,
+// so the reader stays free to see the next message.
 func (s *session) accept(p *hopperv1.Job) error {
 	sentAt, ok := s.spend()
 	if !ok {
@@ -252,8 +211,7 @@ func (s *session) accept(p *hopperv1.Job) error {
 	}
 	d, err := parseDelivery(p)
 	if err != nil {
-		// Nothing in a malformed message can be trusted, so there is no id and
-		// lease pair worth nacking. Return the capacity and say what arrived.
+		// A malformed message has no trustworthy id/lease to nack.
 		s.log.Error("discarding a malformed delivery", "err", err,
 			"job_id", p.GetId(), "lease_id", p.GetLeaseId())
 		s.pool.release()
@@ -265,22 +223,20 @@ func (s *session) accept(p *hopperv1.Job) error {
 	return nil
 }
 
-// dispatch runs a delivery on its own goroutine. Everything after this point —
-// the ownership heartbeat, the handler, the confirmation — happens there, so a
-// slow broker cannot stall the reader.
+// dispatch runs a delivery on its own goroutine, so a slow broker cannot
+// stall the reader.
 func (s *session) dispatch(d *delivery) {
 	wk := s.lc.begin()
 	go func() {
-		// The token goes back before the delivery is struck from the counts,
-		// so nothing can observe a drained worker that is still short a slot.
+		// Release the token before wk.end, so a drained worker is never short a
+		// slot.
 		defer wk.end()
 		defer s.pool.release()
 		s.w.runner(s.lc, wk, s.rpc, d)
 	}()
 }
 
-// write owns every Send and the half-close. One owner means no interleaved
-// writes and no race over who closes the stream.
+// write is the sole owner of Send and the half-close.
 func (s *session) write(ctx context.Context) error {
 	for {
 		taken := 0
@@ -294,8 +250,7 @@ func (s *session) write(ctx context.Context) error {
 		}
 		taken += s.pool.takeAll()
 
-		// A token freeing at the same instant the caller cancels must not buy
-		// more work: check drain again now that we hold them.
+		// Recheck drain: tokens freed as the caller cancels must not buy work.
 		select {
 		case <-s.lc.drainSignal:
 			s.reserve(taken, time.Time{}) // never sent
@@ -303,10 +258,7 @@ func (s *session) write(ctx context.Context) error {
 		default:
 		}
 
-		// Reserve before sending. If this Send is in flight when a delivery
-		// answers it, the accounting is already there; if it fails, the
-		// reservation stays and teardown returns it exactly once. Refunding
-		// here as well would hand the pool a token it still holds.
+		// Reserve before Send; on failure teardown's reconcile refunds.
 		s.reserve(taken, time.Now())
 		if err := s.stream.Send(&hopperv1.LeaseJobsRequest{
 			Msg: &hopperv1.LeaseJobsRequest_Credit{Credit: uint32(taken)},
@@ -323,9 +275,8 @@ func (s *session) halfClose() error {
 	return nil
 }
 
-// reserve adds n units of outstanding credit, sent at at. Callers take at
-// immediately before the Send that carries them, so it can never be later
-// than the broker's receipt; units that will never be sent pass the zero time.
+// reserve adds n units of outstanding credit. at is taken just before the
+// Send (never later than the broker's receipt); zero for units never sent.
 func (s *session) reserve(n int, at time.Time) {
 	if n == 0 {
 		return
@@ -336,8 +287,8 @@ func (s *session) reserve(n int, at time.Time) {
 	s.sends = append(s.sends, creditSend{at: at, n: n})
 }
 
-// spend accounts one arriving delivery against outstanding credit and returns
-// the send instant of the unit it is matched to: the oldest not yet matched.
+// spend charges one delivery to the oldest unmatched credit and returns that
+// unit's send instant.
 func (s *session) spend() (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,10 +311,8 @@ func (s *session) deliveryCount() int {
 	return s.delivered
 }
 
-// reconcile returns credit this stream will never spend. It runs once, after
-// both the reader and the writer have stopped: until then a delivery could
-// still be arriving against a Send whose outcome is unknown, and refunding it
-// early would let the worker run more handlers than it has tokens for.
+// reconcile returns unspent credit to the pool, once, after reader and writer
+// have stopped; earlier, a delivery could still arrive against it.
 func (s *session) reconcile() {
 	s.mu.Lock()
 	if s.reconciled {
@@ -381,10 +330,8 @@ func (s *session) reconcile() {
 	}
 }
 
-// parseDelivery validates a leased row the way the broker's own conversion
-// built it. Everything a delivery needs must be present and sensible before a
-// handler can be invoked: an invented default here would be the SDK asserting
-// ownership of a job on no evidence.
+// parseDelivery validates a leased job. Missing fields are errors, never
+// defaulted.
 func parseDelivery(p *hopperv1.Job) (*delivery, error) {
 	if p == nil {
 		return nil, errors.New("the message carried no job")
@@ -425,9 +372,7 @@ func parseDelivery(p *hopperv1.Job) (*delivery, error) {
 	if err != nil {
 		return nil, fmt.Errorf("job %s: %w", id, err)
 	}
-	// attempts is counted at lease time, so a leased row is on at least its
-	// first delivery; max_attempts is never stored as zero (the store
-	// substitutes its default at enqueue).
+	// attempts is incremented at lease time; max_attempts is never stored as 0.
 	if p.GetAttempts() < 1 {
 		return nil, fmt.Errorf("job %s reports attempt %d", id, p.GetAttempts())
 	}

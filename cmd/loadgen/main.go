@@ -1,11 +1,8 @@
-// Command loadgen offers a measured load to hopper brokers and reports what
-// came back: enqueue latency per call, and, once every job has finished,
-// pickup and end-to-end latency per job and the completed throughput.
+// Command loadgen offers a measured load to hopper brokers and reports enqueue
+// latency, per-job pickup and end-to-end latency, and completed throughput.
 //
-// It speaks only the public gRPC API. It assumes it owns -queue for the
-// length of the run, which a fresh benchmark stack guarantees: it waits until
-// the queue holds no unfinished job, then reads back only the jobs it
-// enqueued.
+// It assumes it owns -queue for the run: it waits until the queue holds no
+// unfinished job, then reads back the jobs it enqueued.
 package main
 
 import (
@@ -41,10 +38,9 @@ type config struct {
 	batch        int
 	payloadBytes int
 	workMs       int64
-	// rate is the offered load in jobs per second across all producers;
-	// zero sends each producer's next call as soon as the last one answers.
+	// rate is jobs per second across all producers; zero is unthrottled.
 	rate float64
-	// n and duration bound the run; whichever is reached first ends it.
+	// n and duration bound the run; whichever comes first ends it.
 	n            int64
 	duration     time.Duration
 	maxAttempts  int
@@ -128,8 +124,7 @@ func parseConfig(args []string) (config, error) {
 	return c, nil
 }
 
-// payload is the one body every job carries: the sleep handler's ms, padded
-// with a "pad" string to at least payloadBytes.
+// payload is the sleep handler's body, padded to at least payloadBytes.
 func payload(workMs int64, payloadBytes int) []byte {
 	body := fmt.Sprintf(`{"ms":%d}`, workMs)
 	if pad := payloadBytes - len(body) - len(`,"pad":""`); pad > 0 {
@@ -138,8 +133,7 @@ func payload(workMs int64, payloadBytes int) []byte {
 	return []byte(body)
 }
 
-// api is the part of the generated client loadgen calls, so tests can stand
-// in for a broker.
+// api is the part of the generated client loadgen calls; tests fake it.
 type api interface {
 	Enqueue(context.Context, *hopperv1.EnqueueRequest, ...grpc.CallOption) (*hopperv1.EnqueueResponse, error)
 	EnqueueBatch(context.Context, *hopperv1.EnqueueBatchRequest, ...grpc.CallOption) (*hopperv1.EnqueueBatchResponse, error)

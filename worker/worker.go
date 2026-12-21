@@ -1,16 +1,9 @@
-// Package worker is hopper's worker SDK.
+// Package worker is hopper's worker SDK. A worker holds one LeaseJobs stream,
+// runs a bounded number of handlers, heartbeats their leases, and confirms
+// outcomes. It speaks only gRPC and imports nothing from internal/.
 //
-// A worker holds one LeaseJobs stream, runs a bounded number of handlers at a
-// time, keeps each delivery's lease alive while its handler runs, and confirms
-// the outcome. It speaks only gRPC: it has no database connection and imports
-// nothing from internal/, which is what makes it usable from someone else's
-// program.
-//
-// Delivery is at least once (docs/semantics.md §1). The SDK narrows the window
-// where a duplicate can happen — it validates a lease before invoking a
-// handler, cancels handler contexts the moment a lease is lost, and retries
-// confirmation while the lease is still live — but it cannot close it. Handlers
-// must be idempotent, keyed on Job.ID or a business key in the payload.
+// Delivery is at least once (docs/semantics.md §1): handlers must be
+// idempotent, keyed on Job.ID or a business key in the payload.
 //
 // Typical use:
 //
@@ -19,9 +12,6 @@
 //	if err := w.Run(ctx); err != nil {
 //		log.Fatal(err)
 //	}
-//
-// Run blocks until ctx is cancelled and the drain finishes, or until a
-// permanent failure.
 package worker
 
 import (
@@ -47,51 +37,42 @@ import (
 const (
 	defaultConcurrency     = 8
 	defaultShutdownTimeout = 30 * time.Second
-	// maxConcurrency is a sanity bound, not a tuned limit. Credit is uint32 on
-	// the wire, so anything below that fits; 65536 goroutines of handler is
-	// already far past the point where the database is the constraint.
+	// maxConcurrency is a sanity bound, not a tuned limit.
 	maxConcurrency = 1 << 16
 )
 
-// HandlerFunc runs one job. Returning nil acks it; returning an error nacks it,
-// and the error text is stored in last_error after sanitizing.
+// HandlerFunc runs one job. Returning nil acks it; an error nacks it, with the
+// sanitized text stored in last_error.
 //
-// The context is cancelled when the lease is lost, when the job is cancelled,
-// or at the forced-shutdown deadline. context.Cause distinguishes them:
-// ErrLeaseLost, ErrLeaseExpired, ErrJobCancelled, ErrShuttingDown. A handler
-// that ignores cancellation cannot be stopped — Go has no way to kill a
-// goroutine — so it will keep running while the job is redelivered elsewhere.
+// The context is cancelled on lease loss, job cancellation, or the forced
+// shutdown deadline; context.Cause tells which (ErrLeaseLost, ErrLeaseExpired,
+// ErrJobCancelled, ErrShuttingDown). A handler that ignores cancellation keeps
+// running while the job is redelivered elsewhere.
 type HandlerFunc func(context.Context, Job) error
 
-// Options configures a Worker. The zero value of each field selects a default;
-// nothing here is required.
+// Options configures a Worker. Every field is optional; zero takes a default.
 type Options struct {
-	// ID is recorded on leased rows as leased_by, for observability only.
-	// Empty takes hostname-pid.
+	// ID is recorded as leased_by, for observability. Empty takes hostname-pid.
 	ID string
-	// Concurrency is the most handlers that may run at once, and also the
-	// credit the worker advertises. Zero takes 8.
+	// Concurrency is the most handlers run at once, and the credit advertised.
+	// Zero takes 8.
 	Concurrency int
-	// LeaseDuration is the visibility timeout to request. Zero asks the broker
-	// to choose, which is usually what you want: the broker's default is the
-	// one an operator tuned.
+	// LeaseDuration is the lease to request. Zero lets the broker choose.
 	LeaseDuration time.Duration
-	// ShutdownTimeout bounds the whole drain — stream teardown, handlers and
-	// confirmations share it. Zero takes 30s. It must fit inside the
-	// deployment's own grace period, or the process is killed mid-drain.
+	// ShutdownTimeout bounds the whole drain (teardown, handlers,
+	// confirmations). Zero takes 30s. Keep it inside the deployment's grace
+	// period.
 	ShutdownTimeout time.Duration
 	// Logger receives lifecycle and per-delivery events. Nil takes slog.Default.
 	Logger *slog.Logger
-	// Observer receives handler lifecycle events synchronously on the
-	// delivery's goroutine. It must be safe for concurrent use, fast and
-	// non-blocking, and must not panic. Nil observes nothing.
+	// Observer receives handler lifecycle events; see Observer. Nil observes
+	// nothing.
 	Observer Observer
 	// DialOptions are appended after the SDK's defaults, so passing
 	// grpc.WithTransportCredentials replaces the plaintext default.
 	DialOptions []grpc.DialOption
-	// checkEveryDelivery makes every delivery take the ownership check, as
-	// if none were fresh. Tests that pin the check itself set it; it is
-	// unexported, so it is not part of the API.
+	// checkEveryDelivery makes every delivery take the ownership check; for
+	// tests.
 	checkEveryDelivery bool
 }
 
@@ -102,21 +83,14 @@ type Worker struct {
 	opts   Options
 	log    *slog.Logger
 
-	// handlers is written only by Handle, which is documented as setup-only.
-	// started guards it against the one misuse that is easy to make by
-	// accident — registering from inside a handler — by panicking rather than
-	// corrupting the map. It does not make concurrent Handle calls safe, and
-	// nothing here pretends it does.
+	// handlers is written only by Handle; started makes a late Handle panic.
 	handlers map[string]HandlerFunc
 	started  atomic.Bool
 
-	// runner owns a delivery once it is off the stream. It is a field so tests
-	// can drive dispatch and capacity without staging a whole execution.
+	// runner is a field so tests can replace execution.
 	runner deliveryRunner
 
-	// healthySession is how long a lease stream must have stayed up for its
-	// end to count as routine rather than as a failure; see consume. It is a
-	// field so a test can shorten it.
+	// healthySession is how long a stream must stay up to count as routine.
 	healthySession time.Duration
 }
 
@@ -137,9 +111,7 @@ func New(target string, opts Options) *Worker {
 	if opts.Observer == nil {
 		opts.Observer = nopObserver{}
 	}
-	// Defaults replace zero values only. A negative duration or concurrency
-	// survives to Run, which rejects it: silently correcting a negative would
-	// hide the bug that produced it.
+	// Negatives are left for Run to reject, not silently corrected.
 	w := &Worker{
 		target:   target,
 		opts:     opts,
@@ -152,18 +124,9 @@ func New(target string, opts Options) *Worker {
 	return w
 }
 
-// Handle registers a handler for a queue and returns the Worker so calls can
-// be chained.
-//
-// Registration is setup-only: call it from the goroutine that created the
-// Worker, before Run. Concurrent registration is not supported, and
-// registering after Run has started panics — by then the subscription naming
-// the queues has already been sent, so a late handler would never be reached
-// and the silence would be mystifying.
-//
-// It panics on an empty queue, a nil handler, or a duplicate registration.
-// All three are programmer errors visible at startup, and Handle returns a
-// *Worker precisely so that the common case reads as a list.
+// Handle registers a handler for a queue and returns the Worker for chaining.
+// It is setup-only: call it before Run from one goroutine. It panics if called
+// after Run, or on an empty queue, nil handler, or duplicate queue.
 func (w *Worker) Handle(queue string, h HandlerFunc) *Worker {
 	if w.started.Load() {
 		panic("worker: Handle called after Run; registration is setup-only")
@@ -181,21 +144,15 @@ func (w *Worker) Handle(queue string, h HandlerFunc) *Worker {
 	return w
 }
 
-// queues returns the registered queues in a stable order, so a subscription
-// and the diagnostics that quote it read the same way on every run.
+// queues returns the registered queues, sorted.
 func (w *Worker) queues() []string {
 	return slices.Sorted(maps.Keys(w.handlers))
 }
 
 // Run consumes jobs until ctx is cancelled or a permanent failure stops it.
-//
-// Cancelling ctx starts a graceful drain: the worker stops accepting work,
-// half-closes its stream, and gives running handlers and their confirmations
-// until ShutdownTimeout to finish. Run returns nil if the drain completed, or
-// an error wrapping ErrAbandoned if the deadline passed first.
-//
-// Run is single-use. A second call returns an error rather than starting a
-// second stream under the same identity.
+// Cancelling ctx drains: running handlers and confirmations get
+// ShutdownTimeout to finish. Run returns nil if the drain completed, or an
+// error wrapping ErrAbandoned if it did not. A second call returns an error.
 func (w *Worker) Run(ctx context.Context) error {
 	if !w.started.CompareAndSwap(false, true) {
 		return errors.New("worker: Run has already been called")
@@ -206,8 +163,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	return w.consume(ctx)
 }
 
-// validate rejects configuration before any network work, so a bad value can
-// never leave a half-connected worker behind.
+// validate rejects bad configuration before any network work.
 func (w *Worker) validate() error {
 	if w.target == "" {
 		return errors.New("worker: a broker target is required")
@@ -230,13 +186,9 @@ func (w *Worker) validate() error {
 	return nil
 }
 
-// consume dials, holds a lease stream, and drains on the way out.
-//
-// The order matters. The lifecycle and its cancellation watcher are installed
-// before anything can block on the network, so a caller who cancels during the
-// dial gets the same bounded shutdown as one who cancels an hour later. The
-// drain is begun explicitly after the stream ends, because a permanent stream
-// failure has to start the same clock a cancelled context does.
+// consume dials, holds a lease stream, and drains on the way out. The
+// lifecycle exists before the dial so a cancel there still gets a bounded
+// shutdown.
 func (w *Worker) consume(ctx context.Context) error {
 	lc := newLifecycle(ctx, w.opts.ShutdownTimeout, w.log)
 	defer lc.stop()
@@ -263,12 +215,8 @@ func (w *Worker) consume(ctx context.Context) error {
 			sessionErr = err
 			break
 		}
-		// A stream that delivered, or that stayed up a while, reached a healthy
-		// broker, so the next attempt starts from the shortest delay. The
-		// second case is the broker ending the stream at its maximum age, which
-		// happens to every stream every few minutes; on a quiet queue it
-		// delivers nothing, and treating it as a failure would climb the backoff
-		// toward its cap. A stream that ended at once still backs off.
+		// A healthy stream resets the backoff; the broker ends every stream
+		// at max age, which would otherwise climb it to the cap.
 		healthy := time.Since(opened) >= w.healthySession
 		if healthy || s.deliveryCount() > 0 {
 			b.reset()
@@ -297,15 +245,12 @@ func (w *Worker) consume(ctx context.Context) error {
 	}
 
 	lc.beginDrain("lease stream ended")
-	// Both errors are kept. A permanent failure explains why the worker
-	// stopped; an abandonment says what it left behind, and swallowing either
-	// one because the other is present loses half the story.
+	// Keep both: why the worker stopped, and what it abandoned.
 	return errors.Join(sessionErr, lc.await())
 }
 
-// permanentStreamError distinguishes a configuration/authentication rejection
-// from a transport interruption. UNAVAILABLE is intentionally absent: the
-// broker uses it while draining, and a replacement broker may already be up.
+// permanentStreamError reports a config/auth rejection, as opposed to a
+// transport interruption. Not UNAVAILABLE: the broker sends it while draining.
 func permanentStreamError(err error) bool {
 	switch status.Code(err) {
 	case codes.InvalidArgument, codes.Unimplemented, codes.PermissionDenied, codes.Unauthenticated:
@@ -315,13 +260,9 @@ func permanentStreamError(err error) bool {
 	}
 }
 
-// serviceConfig and keepaliveParams match client/client.go; keep them in step.
-// round_robin connects to every broker the target resolves to, sends each
-// heartbeat and confirmation to the next one, and opens each new lease stream
-// on the next one, which is how streams spread back out after a broker
-// restart. The pings, also sent on idle connections, notice a broker that
-// vanished silently in about 15s; the broker permits them
-// (internal/broker/lifetime.go).
+// serviceConfig and keepaliveParams match client/client.go; keep in step.
+// round_robin rebalances streams across brokers after a restart; keepalive
+// detects a vanished broker in ~15s.
 const serviceConfig = `{"loadBalancingConfig":[{"round_robin":{}}]}`
 
 var keepaliveParams = keepalive.ClientParameters{
@@ -330,13 +271,8 @@ var keepaliveParams = keepalive.ClientParameters{
 	PermitWithoutStream: true,
 }
 
-// dial follows client.Dial's precedence: SDK defaults first, caller options
-// after, so grpc.WithTransportCredentials replaces the plaintext default
-// rather than conflicting with it, and a caller's own service config replaces
-// round_robin.
-//
-// Keepalive detects a broker that vanished without a FIN; it is not the
-// shutdown mechanism, which is the lifecycle deadline.
+// dial applies SDK defaults first and caller options after, so the caller's
+// credentials or service config replace ours (same as client.Dial).
 func (w *Worker) dial() (*grpc.ClientConn, error) {
 	base := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -350,8 +286,7 @@ func (w *Worker) dial() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// defaultID names this worker for the leased_by column. It is observability
-// only, so a hostname lookup that fails is not worth failing startup over.
+// defaultID returns hostname-pid; a failed hostname lookup is not fatal.
 func defaultID() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {

@@ -1,8 +1,6 @@
-# Two shards for the chaos suite (HOPPER_CHAOS_SHARDS=2, or a test that asks
-# for them): a second PostgreSQL, and both brokers given both DSNs in shard
-# order. HOPPER_DSN is emptied because a broker refuses both settings.
-# postgres-1 is configured as docker-compose.yml configures postgres, so the
-# two databases differ only in their data.
+# Two shards (HOPPER_CHAOS_SHARDS=2): a second PostgreSQL, and both brokers
+# given both DSNs in shard order. HOPPER_DSN is emptied because a broker
+# refuses both settings.
 services:
   postgres-1:
     image: postgres:16-alpine

@@ -1,13 +1,12 @@
 package io.github.rpasco787.hopper.example;
 
 /**
- * hopper-example-worker: cmd/worker's three queues on the Java worker SDK, the Java side of the
- * Phase 3c conformance runs. Same flags, environment, log lines and exit codes as cmd/worker.
+ * hopper-example-worker: cmd/worker's three queues on the Java worker SDK, with the same flags,
+ * environment, log lines and exit codes.
  *
- * <p>SIGTERM and SIGINT start the drain from a shutdown hook (Decision D23). The hook waits for
- * run()'s exit code, flushes, and halts with it: a JVM ended by a signal would otherwise exit
- * 143 after its hooks, where cmd/worker exits 0 after a clean drain. When main's own
- * System.exit runs the hook instead, the code is already there.
+ * <p>SIGTERM and SIGINT start the drain from a shutdown hook, which waits for run()'s exit code
+ * and halts with it. Without the halt a signalled JVM exits 143, where cmd/worker exits 0 after
+ * a clean drain.
  */
 public final class Main {
     private Main() {}

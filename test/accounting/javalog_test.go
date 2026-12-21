@@ -2,9 +2,8 @@
 
 package accounting
 
-// The Java worker's logs, judged by the same reconciliation as the Go
-// worker's (Phase 3b; docs/design/java-worker-sdk.md, "Logs").
-// scripts/java-smoke.sh sets the inputs; without them the tests skip.
+// Java worker logs, judged like the Go worker's. scripts/java-smoke.sh sets
+// the inputs; without them the tests skip.
 
 import (
 	"bufio"
@@ -51,9 +50,8 @@ func TestJavaWorkerLog(t *testing.T) {
 	}
 }
 
-// TestJavaWorkerStopsACancelledJobAtItsFirstRenewal checks the cancellation
-// case live: a job cancelled while its handler runs is stopped by the first
-// renewal, G/3 after the handler started, and nothing is confirmed for it.
+// TestJavaWorkerStopsACancelledJobAtItsFirstRenewal: a job cancelled mid-handler
+// stops at the first renewal (G/3 in) and is never confirmed.
 //
 //	HOPPER_JAVALOG_LOG        the container's `docker logs` output
 //	HOPPER_JAVALOG_CANCELLED  the job's id

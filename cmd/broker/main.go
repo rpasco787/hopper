@@ -2,13 +2,7 @@
 // the reaper, promoter and janitor sweeps and the cron scheduler, and shuts
 // down on SIGTERM/SIGINT.
 //
-// It is the composition root: the one place that owns process concerns —
-// flags, signals, the connection pool and migration. The library packages
-// underneath know nothing about any of them.
-//
-// This is a trusted-network prototype: plaintext, no authentication, loopback
-// by default. Anyone who can connect can read and mutate every job, including
-// lease tokens. Binding a non-loopback address opts into that trust model.
+// The API is plaintext and unauthenticated; it binds loopback by default.
 package main
 
 import (
@@ -26,9 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	// The runtime image is distroless/static, which ships no zoneinfo, so a
-	// schedule in any timezone but UTC would fail to load there. Embedding the
-	// database costs about 450 KB in the binary.
+	// The distroless runtime image ships no zoneinfo; cron timezones need it.
 	_ "time/tzdata"
 
 	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
@@ -53,20 +45,17 @@ type config struct {
 	leaseStreamMaxAge, maxConnectionAge                                     time.Duration
 	maxLeaseBatch, dbMaxConns, confirmBatch, confirmFlights                 int
 
-	// shardDSNs is one connection string per shard, in shard order. When it
-	// is set, dsn is empty; see dsns.
+	// shardDSNs is one DSN per shard, in shard order; when set, dsn is empty.
 	shardDSNs []string
 
 	scheduler         bool
 	schedulerInterval time.Duration
 	cronFile          string
-	// schedules is the parsed, validated content of cronFile; nil when no
-	// file was given, which leaves cron_schedules unmanaged.
+	// schedules is nil when no cron file was given: cron_schedules stays unmanaged.
 	schedules []scheduler.Definition
 }
 
-// envVars maps each flag to the environment variable that can set it. A flag
-// given on the command line wins over its variable.
+// envVars maps each flag to its environment variable; a command-line flag wins.
 var envVars = [][2]string{
 	{"confirm-batch", "HOPPER_CONFIRM_BATCH"}, {"confirm-flights", "HOPPER_CONFIRM_FLIGHTS"},
 	{"dsn", "HOPPER_DSN"}, {"listen", "HOPPER_LISTEN"}, {"log-level", "HOPPER_LOG_LEVEL"},
@@ -82,27 +71,20 @@ var envVars = [][2]string{
 
 const MaxMetricsQueues = 100
 
-// DefaultDBMaxConns sizes each broker's PostgreSQL pool. pgxpool's own default
-// is the machine's CPU count (8 on the benchmark host), which starved a broker
-// serving 64 worker slots: every lease, heartbeat and ack queued for a
-// connection. 16 was the smallest size within 5% of the best measured drain
-// on both topologies.
-// Brokers times this must fit the server's max_connections, which is 100 by
-// default; two brokers use at most 32.
+// DefaultDBMaxConns sizes each broker's PostgreSQL pool. pgxpool's default
+// (CPU count) starved a broker serving 64 worker slots; 16 was the smallest
+// size within 5% of the best measured drain. Brokers times this must fit
+// max_connections.
 const DefaultDBMaxConns = 16
 
-// DefaultDBConnectTimeout bounds every new PostgreSQL connection whose DSN
-// sets no connect_timeout. Without it an attempt lasts as long as its
-// caller's context, and the wakeup listener and the scheduler's election run
-// under the broker's lifetime: after a failover, an attempt that reached an
-// address nothing answers on (a stale endpoint, a frozen server) would wait
-// minutes for TCP to give up, with lease streams polling and no scheduler
-// elected meanwhile. RPCs are bounded by their callers' deadlines either way.
+// DefaultDBConnectTimeout bounds new connections whose DSN sets no
+// connect_timeout. The wakeup listener and scheduler election run under the
+// broker's lifetime, so after a failover a dial to a dead address would
+// otherwise hang for minutes.
 const DefaultDBConnectTimeout = 5 * time.Second
 
-// probeInterval and probeTimeout pace each shard's health probe. A shard
-// whose probe fails, or that returns an unavailable error to any call, is
-// passed over by leases and unkeyed enqueues for a second (docs/design/sharding.md).
+// probeInterval and probeTimeout pace each shard's health probe
+// (docs/design/sharding.md).
 const (
 	probeInterval = 500 * time.Millisecond
 	probeTimeout  = time.Second
@@ -116,8 +98,6 @@ func (c config) dsns() []string {
 	return []string{c.dsn}
 }
 
-// poolConfig is the broker's pgxpool configuration for one database: the
-// DSN, the pool size, and a connect bound when the DSN has none.
 func poolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
 	pc, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -130,20 +110,18 @@ func poolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
 	return pc, nil
 }
 
-// minDBMaxConns is the smallest pool that still leaves a connection for
-// queries once the connections held for a whole term are taken: the wakeup
-// listener's in every broker, and the scheduler role's in whichever broker leads.
+// minDBMaxConns leaves one connection for queries after the long-held ones:
+// the wakeup listener's, and the scheduler leader's.
 func minDBMaxConns(scheduler bool) int {
-	n := 2 // the wakeup listener’s, and one for queries
+	n := 2
 	if scheduler {
 		n++
 	}
 	return n
 }
 
-// parseConfig resolves flags and environment into a validated config. Every
-// rejection happens here, before the process has opened a pool or a listener,
-// so a bad value can never leave a half-started broker behind.
+// parseConfig resolves flags and environment into a validated config, before
+// any pool or listener opens.
 func parseConfig(args []string) (config, error) {
 	var c config
 	var metricsQueues, shardDSNs string
@@ -216,7 +194,6 @@ func parseConfig(args []string) (config, error) {
 	} else if c.dsn == "" {
 		return c, errors.New("-dsn or HOPPER_DSN is required")
 	}
-	// One knob for the pool size, so there is no precedence to remember.
 	if strings.Contains(c.dsn, "pool_max_conns") {
 		return c, errors.New("set -db-max-conns rather than pool_max_conns in the DSN")
 	}
@@ -304,9 +281,8 @@ func parseConfig(args []string) (config, error) {
 	return c, nil
 }
 
-// awaitServing waits until gRPC serving ends, metrics serving fails, or the
-// process context is cancelled. A clean metrics shutdown is ignored because
-// it may race the ordinary shutdown path.
+// awaitServing waits until gRPC serving ends, metrics serving fails, or ctx
+// ends. A clean metrics shutdown is ignored: it may race ordinary shutdown.
 func awaitServing(ctx context.Context, serveErr, metricsErr <-chan error) (err error, served bool) {
 	for {
 		select {
@@ -324,8 +300,8 @@ func awaitServing(ctx context.Context, serveErr, metricsErr <-chan error) (err e
 	}
 }
 
-// finalServingError preserves the event that ended serving while also waiting
-// for and reporting the gRPC server's result when another event began shutdown.
+// finalServingError joins the cause of shutdown with the gRPC server's result,
+// waiting for that result if something else ended serving.
 func finalServingError(servingErr error, served bool, serveErr <-chan error, shutdownErr, metricsShutdownErr error) error {
 	if !served {
 		servingErr = errors.Join(servingErr, <-serveErr)
@@ -349,8 +325,8 @@ func newLogger(level string) (*slog.Logger, error) {
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: l})), nil
 }
 
-// isLoopback reports whether addr binds only the local machine. An empty host
-// or an unspecified address (0.0.0.0, ::) listens on every interface.
+// isLoopback reports whether addr binds only the local machine; an empty or
+// unspecified host does not.
 func isLoopback(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -386,8 +362,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	// One pool per database. With one DSN this is the broker it has always
-	// been; with -shard-dsns each shard gets a pool of -db-max-conns.
+	// One pool per database, each of -db-max-conns.
 	dsns := cfg.dsns()
 	poolCfgs := make([]*pgxpool.Config, len(dsns))
 	pools := make([]*pgxpool.Pool, len(dsns))
@@ -466,8 +441,7 @@ func run(args []string) error {
 			"so anyone who can connect can read and mutate every job, including lease tokens",
 			"addr", cfg.listen)
 	}
-	// The broker serves one database's store directly; over several, the
-	// sharded store routes each call, and wakeups listen on every shard.
+	// Over several databases, the sharded store routes each call.
 	var (
 		st        store.Store     = stores[0]
 		announcer store.Announcer = stores[0]
@@ -502,8 +476,7 @@ func run(args []string) error {
 	var sweeps sync.WaitGroup
 	// This defer runs before pool.Close, including an unexpected Serve failure.
 	defer func() { stopSweeps(); sweeps.Wait() }()
-	// Sweeps run per shard, on that shard's own store, so a shard that is
-	// down stalls only its own reaper, promoter and janitor.
+	// Sweeps run per shard so a down shard stalls only its own.
 	for i, s := range stores {
 		shardLogger := logger
 		if len(stores) > 1 {
@@ -538,7 +511,6 @@ func run(args []string) error {
 			sh.Watch(sweepCtx, probes, probeInterval, probeTimeout)
 		}()
 	}
-	// Wakeups hold one pooled connection for the listener.
 	sweeps.Add(1)
 	go func() {
 		defer sweeps.Done()
@@ -559,8 +531,6 @@ func run(args []string) error {
 		}()
 	}
 	if bm != nil {
-		// One sampler per shard: each counts its own database and labels the
-		// series with its shard.
 		for i, s := range stores {
 			sampler := &metrics.DepthSampler{Source: s, Metrics: bm, Shard: i, Logger: logger}
 			sweeps.Add(1)
@@ -594,8 +564,7 @@ func run(args []string) error {
 	}
 	var debugSrv *http.Server
 	if debugLis != nil {
-		// Profiling is a diagnostic, not a dependency: if it fails, say so and
-		// keep serving the queue.
+		// A failed debug server is logged, not fatal.
 		debugSrv = debughttp.NewServer()
 		go func() {
 			if err := debugSrv.Serve(debugLis); err != nil && !errors.Is(err, http.ErrServerClosed) {

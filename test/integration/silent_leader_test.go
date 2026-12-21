@@ -15,13 +15,9 @@ import (
 	"github.com/rpasco787/hopper/internal/scheduler"
 )
 
-// freezer is a TCP proxy to PostgreSQL that can go silent without closing
-// anything. Once frozen it drops every byte both ways, passes on no close,
-// and holds new connections open without dialing: a partitioned path, as seen
-// from both ends. Passing on no close matters. A client that gives up and
-// closes its socket must not tell PostgreSQL, or the server would end the
-// session at once and this would test a reset, not silence.
-// client/client_test.go has the same idea for a broker.
+// freezer is a TCP proxy to PostgreSQL that can go silent: once frozen it drops
+// every byte and forwards no close, so a client giving up cannot end the server
+// session early (that would test a reset, not silence).
 type freezer struct {
 	lis    net.Listener
 	target string
@@ -141,11 +137,9 @@ func startLeaderThenStandby(t *testing.T, a func() *workerProcess, b func() *wor
 }
 
 // TestBrokerProcessGivesUpCronWhenItsDatabasePathGoesSilent is the silent
-// leader (docs/semantics.md §13). The leader's path to PostgreSQL drops every
-// packet and resets nothing. Its own Check or pass runs out of time, so it
-// stops acting as leader before PostgreSQL can hand the role on; PostgreSQL
-// ends its idle session after the TTL; the other broker takes the role and
-// fires the tick pending at the partition, once.
+// leader (docs/semantics.md §13): the leader steps down on its own deadline,
+// PostgreSQL ends its idle session after the TTL, and the other broker fires
+// the pending tick once.
 func TestBrokerProcessGivesUpCronWhenItsDatabasePathGoesSilent(t *testing.T) {
 	silentTTL := scheduler.DefaultLeaderTTL(processSchedulerInterval)
 	binary := buildBrokerProcess(t)
@@ -189,11 +183,9 @@ func TestBrokerProcessGivesUpCronWhenItsDatabasePathGoesSilent(t *testing.T) {
 	assertScheduleIntegrityWithin(t, ctx, "cron_proc", "proc-tick", silentTTL+failoverBudget, seed, pending)
 }
 
-// TestBrokerProcessGivesUpCronWhileStopped: a SIGSTOPped leader, the paused
-// leader of docs/semantics.md §13, runs no statement at all and watches no
-// deadline. PostgreSQL ends its idle session after the TTL and the other
-// broker takes the role. When the leader resumes it finds its session gone
-// and does not take the role back.
+// TestBrokerProcessGivesUpCronWhileStopped: a SIGSTOPped leader (the paused
+// leader of docs/semantics.md §13) loses its session after the TTL and, on
+// resume, does not take the role back.
 func TestBrokerProcessGivesUpCronWhileStopped(t *testing.T) {
 	silentTTL := scheduler.DefaultLeaderTTL(processSchedulerInterval)
 	binary := buildBrokerProcess(t)

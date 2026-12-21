@@ -17,13 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// healthyPhase is what CloudNativePG reports when every instance is up and the
+// healthyPhase is CloudNativePG's phase when every instance is up and the
 // primary is the one it wants.
 const healthyPhase = "Cluster in healthy state"
 
-// replicatedDB is the release's CloudNativePG Cluster (postgres.mode=
-// cloudnativepg), driven through kubectl and, to crash it, through the kind
-// node's container runtime.
+// replicatedDB is the release's CloudNativePG Cluster, driven through kubectl
+// and, to crash it, the kind node's container runtime.
 type replicatedDB struct {
 	c    *cluster
 	name string // Cluster/<release>-db; its read-write Service is <name>-rw
@@ -38,7 +37,6 @@ func replicatedDatabase(c *cluster) *replicatedDB {
 	return &replicatedDB{c: c, name: name, node: setting("HOPPER_K8S_NODE", "hopper-control-plane")}
 }
 
-// dbStatus is one reading of the Cluster's status.
 type dbStatus struct {
 	Phase           string
 	Primary, Target string // status.currentPrimary and status.targetPrimary
@@ -73,8 +71,8 @@ func (r *replicatedDB) status(ctx context.Context) (dbStatus, error) {
 		Instances: s.Instances, Ready: s.ReadyInstances}, nil
 }
 
-// awaitHealthy waits until every instance is ready and the primary settled.
-// A previous run's crashed primary has to rejoin as a standby first.
+// awaitHealthy waits until every instance is ready and the primary settled
+// (a previous run's crashed primary must rejoin first).
 func (r *replicatedDB) awaitHealthy(timeout time.Duration) dbStatus {
 	r.c.t.Helper()
 	require.Eventually(r.c.t, func() bool {
@@ -89,14 +87,12 @@ func (r *replicatedDB) awaitHealthy(timeout time.Duration) dbStatus {
 	return s
 }
 
-// psql runs sql on an instance as the postgres superuser over the pod's local
-// socket, and returns its unaligned output. It never fails the test.
+// psql runs sql on an instance as superuser. It never fails the test.
 func (r *replicatedDB) psql(ctx context.Context, pod, sql string) (string, error) {
 	return r.c.output(ctx, "exec", pod, "-c", "postgres", "--", "psql", "-XAtc", sql)
 }
 
-// synchronousNames is the primary's synchronous_standby_names: empty means
-// asynchronous replication.
+// synchronousNames is the primary's synchronous_standby_names; empty means async.
 func (r *replicatedDB) synchronousNames(primary string) string {
 	r.c.t.Helper()
 	out, err := r.psql(context.Background(), primary, "show synchronous_standby_names")
@@ -104,12 +100,9 @@ func (r *replicatedDB) synchronousNames(primary string) string {
 	return out
 }
 
-// pauseReplication stops the primary's WAL senders with SIGSTOP, so no commit
-// from now on reaches a standby. An asynchronous primary goes on
-// acknowledging commits; a synchronous one makes them wait. It stands in for
-// standbys that have fallen behind when the primary dies. The returned
-// function resumes them. The crash that follows makes that moot, but cleanup
-// calls it in case the test fails first.
+// pauseReplication SIGSTOPs the primary's WAL senders, simulating standbys
+// that fell behind: an async primary keeps acknowledging commits, a sync one
+// makes them wait. resume is for cleanup if the test fails before the crash.
 func (r *replicatedDB) pauseReplication(primary string, standbys int) (resume func()) {
 	r.c.t.Helper()
 	pids, err := r.psql(context.Background(), primary, "select string_agg(pid::text, ' ') from pg_stat_replication")
@@ -123,12 +116,10 @@ func (r *replicatedDB) pauseReplication(primary string, standbys int) (resume fu
 	return func() { _ = signal("CONT") }
 }
 
-// crash ends the primary as a machine failure would. It SIGKILLs the pod's
-// postgres container through the kind node's container runtime, so PostgreSQL
-// has no chance to shut down, then force-deletes the pod so the operator
-// fails over instead of restarting the instance in place. Deleting the pod
-// alone is a shutdown, and a shutdown sends the standbys the WAL they lack
-// (docs/failover/kill-modes.txt). It returns the time just before the kill.
+// crash kills the primary as a machine failure would: SIGKILL via the node's
+// runtime, then force-delete so the operator fails over. Not a plain pod
+// delete: a shutdown sends standbys the WAL they lack (docs/failover/kill-modes.txt).
+// It returns the time just before the kill.
 func (r *replicatedDB) crash(pod string) time.Time {
 	r.c.t.Helper()
 	id := r.onNode("crictl", "ps", "-q", "--name", "^postgres$",
@@ -140,7 +131,6 @@ func (r *replicatedDB) crash(pod string) time.Time {
 	return at
 }
 
-// onNode runs a command in the kind node's container.
 func (r *replicatedDB) onNode(args ...string) string {
 	r.c.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -154,9 +144,8 @@ func (r *replicatedDB) onNode(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// awaitPromotion waits until an instance other than old is primary and the
-// read-write Service routes to it alone. It returns that instance and when
-// each was first seen.
+// awaitPromotion waits until another instance is primary and the read-write
+// Service routes only to it, returning when each was first seen.
 func (r *replicatedDB) awaitPromotion(old string, timeout time.Duration) (primary string, promoted, routed time.Time) {
 	r.c.t.Helper()
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
@@ -178,8 +167,7 @@ func (r *replicatedDB) awaitPromotion(old string, timeout time.Duration) (primar
 	return "", time.Time{}, time.Time{}
 }
 
-// routed lists the pods the read-write Service sends connections to: the
-// ready endpoints of its EndpointSlices, sorted.
+// routed lists the read-write Service's ready endpoints, sorted.
 func (r *replicatedDB) routed(ctx context.Context) ([]string, error) {
 	out, err := r.c.output(ctx, "get", "endpointslices", "-l", "kubernetes.io/service-name="+r.name+"-rw", "-o",
 		`jsonpath={range .items[*].endpoints[*]}{.targetRef.name} {.conditions.ready}{"\n"}{end}`)
@@ -196,10 +184,9 @@ func (r *replicatedDB) routed(ctx context.Context) ([]string, error) {
 	return pods, nil
 }
 
-// follow streams one instance's postgres log into path until its container
-// exits. Unlike capture it never re-attaches: the operator recreates a lost
-// instance under the same pod name, and a re-attach would overwrite the dead
-// instance's log with the new one's.
+// follow streams one instance's postgres log until its container exits. It
+// never re-attaches: the operator reuses the pod name, and a re-attach would
+// overwrite the dead instance's log.
 type follow struct {
 	pod, path string
 	done      chan struct{} // closed when the stream ends
@@ -221,7 +208,6 @@ func (r *replicatedDB) follow(pod, path string) *follow {
 		_ = f.Close()
 	}()
 	r.c.t.Cleanup(func() { cancel(); <-fl.done })
-	// An attach replays the log from the start, so it is never empty for long.
 	require.Eventually(r.c.t, func() bool {
 		fi, err := os.Stat(path)
 		return err == nil && fi.Size() > 0
@@ -229,7 +215,6 @@ func (r *replicatedDB) follow(pod, path string) *follow {
 	return fl
 }
 
-// live reports whether the stream is still open.
 func (fl *follow) live() bool {
 	select {
 	case <-fl.done:
@@ -252,7 +237,6 @@ func (fl *follow) ended(t *testing.T) string {
 	return string(b)
 }
 
-// instances lists the Cluster's instance pods, as its status names them.
 func (r *replicatedDB) instances() []string {
 	r.c.t.Helper()
 	names := strings.Fields(r.c.run("get", "clusters.postgresql.cnpg.io", r.name, "-o", "jsonpath={.status.instanceNames[*]}"))
@@ -270,17 +254,14 @@ type standbySample struct {
 	Err     string    `json:"err,omitempty"`
 }
 
-// standbyQuery reads what a standbySample holds.
 const standbyQuery = `select not pg_is_in_recovery(),
   (select count(*) from pg_stat_replication where state = 'streaming' and sync_state in ('sync', 'quorum')),
   current_setting('synchronous_standby_names')`
 
-// watchStandbys samples pods every interval, all at once, until a sample
-// finds a primary with a synchronous standby streaming to it, or timeout. A
-// new primary serves before any standby streams to it, and what it answers
-// then no standby has (docs/semantics.md §11 item 7). The function it
-// returns waits for the watch to end and returns the samples by time. It
-// never fails the test: it runs on its own goroutine.
+// watchStandbys samples pods until one is a primary with a synchronous standby
+// streaming to it, or timeout: a new primary serves before that, unprotected
+// (docs/semantics.md §11 item 7). The returned func yields samples by time.
+// It never fails the test.
 func (r *replicatedDB) watchStandbys(pods []string, interval, timeout time.Duration) func() []standbySample {
 	var (
 		mu      sync.Mutex
@@ -318,8 +299,7 @@ func (r *replicatedDB) watchStandbys(pods []string, interval, timeout time.Durat
 	}
 }
 
-// sampleStandby reads one instance. An instance being recreated, or not yet
-// answering, gives a sample with Err set.
+// sampleStandby reads one instance; one not answering yields Err.
 func (r *replicatedDB) sampleStandby(pod string) standbySample {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

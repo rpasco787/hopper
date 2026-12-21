@@ -16,18 +16,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * One lease stream and its accounting (worker/stream.go session). A new stream is a new session
- * with a new ledger; deliveries from the old one keep running and keep their tokens.
+ * One lease stream and its credit ledger. Deliveries from an old stream keep running and keep
+ * their tokens after a reconnect.
  *
- * <p>Threads (docs/design/java-worker-sdk.md): the caller of {@link #run} opens the call and
- * sends the subscription; the inbound {@code onNext}, on grpc's callback executor, matches,
- * parses and starts each delivery's virtual thread and never blocks; one virtual writer thread
- * is the only caller of the request observer's onNext and onCompleted after the subscription.
- * The subscription's send and the whole writer loop run inside the stream's context, so a
- * forced shutdown, which cancels it, ends whatever is blocked on the transport.
+ * <p>Threads: run()'s caller opens the call and subscribes; the non-blocking Reader dispatches
+ * each delivery to a virtual thread; one writer thread does every later send. Sends run inside
+ * streamCtx, so a forced shutdown unblocks them.
  */
 final class Session {
-    /** What the session needs from its worker, fixed for its life. */
     record Config(List<String> queues, String workerId, Duration leaseDuration,
                   Map<String, JobHandler> handlers, DeliveryRunner runner) {}
 
@@ -55,7 +51,7 @@ final class Session {
         this(config, lc, channel, capacity, time, log, onInterrupt, new CreditLedger());
     }
 
-    /** A session over a given ledger; the worker always passes a new one (the start rule's Reconnect). */
+    /** The worker always passes a new ledger: the start rule requires one per stream. */
     Session(Config config, Lifecycle lc, Channel channel, Capacity capacity, TimeSource time, EventLog log,
             Runnable onInterrupt, CreditLedger ledger) {
         this.config = config;
@@ -66,8 +62,7 @@ final class Session {
         this.log = log;
         this.onInterrupt = onInterrupt;
         this.ledger = ledger;
-        // It exists before the call can block on it, so a forced shutdown during establishment
-        // cancels the attempt rather than waiting for it.
+        // Created up front so a forced shutdown can cancel stream establishment too.
         this.streamCtx = lc.forceContext().withCancellation();
     }
 
@@ -75,11 +70,7 @@ final class Session {
         return ledger.deliveredCount();
     }
 
-    /**
-     * Holds one stream until it ends. Returns null for a clean end, and also when the forced
-     * shutdown ended it (that is the SDK stopping it on purpose, not a stream failure); otherwise
-     * the status it failed with.
-     */
+    /** Holds one stream until it ends; returns its failure status, or null for a clean or forced end. */
     Status run() {
         Thread writer = null;
         try {
@@ -91,9 +82,7 @@ final class Session {
         } catch (Exception e) {
             end(Status.fromThrowable(e));
         }
-        // Wait for the final status where there is one. A broker that never answers the
-        // half-close is bounded by the shared deadline, which cancels streamCtx, not by a
-        // second timeout of its own.
+        // No timeout of its own: the shared shutdown deadline cancels streamCtx.
         awaitUninterruptibly(readDone);
         streamCtx.cancel(null);
         capacity.wake();
@@ -115,10 +104,7 @@ final class Session {
         HopperServiceGrpc.newStub(channel).leaseJobs(new Reader());
     }
 
-    /**
-     * Advertises only what is free now. After a reconnect that is concurrency minus the handlers
-     * still running from the previous stream, whose leases this new stream does not revoke.
-     */
+    /** Advertises only free capacity: handlers from a previous stream still hold theirs. */
     private void subscribe() {
         int initial = capacity.takeAll();
         Subscription.Builder sub = Subscription.newBuilder()
@@ -145,9 +131,8 @@ final class Session {
     }
 
     /**
-     * The one owner of every send after the subscription, and of the half-close. A token freeing
-     * at the same instant the drain begins must not buy more work, so drain is checked again
-     * once the tokens are held.
+     * Every send after the subscription. Drain is rechecked once tokens are held, so a token
+     * freed as the drain begins buys no work.
      */
     private void write() {
         ClientCallStreamObserver<LeaseJobsRequest> out = request;
@@ -163,20 +148,18 @@ final class Session {
                     ledger.reserveUnsent(taken); // reconcile returns them
                     return;
                 }
-                // Reserve before sending: if this send is in flight when a delivery answers it,
-                // the accounting is already there; if it fails, the reservation stays and
-                // reconcile returns it exactly once.
+                // Reserve before sending, so a fast delivery finds it; a failed send is reconciled.
                 LeaseJobsRequest credit = LeaseJobsRequest.newBuilder().setCredit(taken).build();
                 ledger.reserveAndSend(taken, time, () -> out.onNext(credit));
             }
         } catch (IllegalStateException cancelled) {
-            // onNext or onCompleted on a call already cancelled: the stream has ended.
+            // The call was cancelled: the stream has ended.
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
     }
 
-    /** Records why the stream ended, if nothing has yet, and lets the session finish. */
+    /** First cause wins. */
     private void end(Status why) {
         synchronized (causeLock) {
             if (!causeSet) {
@@ -200,7 +183,7 @@ final class Session {
             request = requestStream;
         }
 
-        /** Never blocks and never calls the network: the reader must stay free for the next message. */
+        /** Must never block or call the network. */
         @Override
         public void onNext(LeaseJobsResponse resp) {
             if (over()) {
@@ -225,8 +208,7 @@ final class Session {
             try {
                 d = Delivery.parse(p, received);
             } catch (MalformedDeliveryException e) {
-                // Nothing in a malformed message can be trusted, so there is no id and lease
-                // pair worth nacking. Return the capacity and say what arrived.
+                // Nothing in it can be trusted, so there's no id/lease pair worth nacking.
                 log.log(EventLog.Level.ERROR, LogMessages.MALFORMED_DELIVERY, "err", e.getMessage(),
                         "job_id", p.getId(), "lease_id", p.getLeaseId());
                 capacity.release();
@@ -249,10 +231,8 @@ final class Session {
     }
 
     /**
-     * Runs a delivery on its own virtual thread: the check, the handler and the confirmation all
-     * happen there, so a slow broker cannot stall the reader. The token goes back before the
-     * delivery is struck from the counts, so nothing can observe a drained worker still short a
-     * slot.
+     * Runs a delivery on its own virtual thread so a slow broker can't stall the reader. The
+     * token is released before wk.end(), so a drained worker is never still short a slot.
      */
     private void dispatch(Delivery d) {
         Work wk = lc.begin();

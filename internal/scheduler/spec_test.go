@@ -14,10 +14,8 @@ func TestParseSpecAcceptsStandardExpressions(t *testing.T) {
 	}
 }
 
-// TestEveryHasAOneSecondFloor pins robfig/cron v3.0.1's actual @every
-// behavior (docs/plans decision, Task 3): sub-second durations are raised to
-// one second and fields below a second are truncated, not rounded, so
-// "@every 1500ms" ticks once per second, not every 1.5s.
+// TestEveryHasAOneSecondFloor pins robfig/cron v3.0.1: sub-second parts of
+// @every are truncated with a 1s floor, so "@every 1500ms" ticks every second.
 func TestEveryHasAOneSecondFloor(t *testing.T) {
 	for _, expr := range []string{"@every 250ms", "@every 1500ms"} {
 		s, err := ParseSpec(expr, "UTC")
@@ -32,11 +30,8 @@ func TestEveryHasAOneSecondFloor(t *testing.T) {
 	}
 }
 
-// TestEveryRoundsUpToTheNextSecondBoundary pins where @every occurrences
-// land, not just how far apart they are: ConstantDelaySchedule.Next subtracts
-// the instant's own sub-second remainder before adding the delay, which
-// rounds up to the next whole-second boundary rather than adding the delay
-// verbatim to the instant it was handed.
+// TestEveryRoundsUpToTheNextSecondBoundary: @every drops the instant's
+// sub-second part before adding the delay.
 func TestEveryRoundsUpToTheNextSecondBoundary(t *testing.T) {
 	s, err := ParseSpec("@every 250ms", "UTC")
 	require.NoError(t, err)
@@ -100,25 +95,9 @@ func TestNextReportsNoFutureOccurrence(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestNextAcrossDaylightSavingTransitions is a characterization test of a
-// third-party parser (robfig/cron v3.0.1), not a guarantee this project
-// imposes. The instants below were read out of a deliberately wrong
-// assertion's failure output (t.Logf lines from that run are reproduced in
-// the comments) and are now pinned as exact UTC instants.
-//
-// Measured behavior, in wall-clock terms:
-//   - The skipped wall-clock time (2023-03-12 02:30 America/New_York does
-//     not exist: clocks jump 02:00 -> 03:00) is not resolved to some shifted
-//     instant on the same day. The whole day is skipped, and the occurrence
-//     lands on 2023-03-13 02:30 EDT instead.
-//   - The repeated wall-clock hour on the fall-back date is 01:00-01:59, not
-//     02:00-02:59 (clocks fall 02:00 -> 01:00), so 02:30 is not ambiguous
-//     that day. It fires exactly once, at 2023-11-05 02:30 EST, the same as
-//     any ordinary day, and the following occurrence is a normal 24h later.
-//
-// A future robfig/cron upgrade that changes these values is a signal to
-// re-read the parser and update docs/semantics.md §13, not automatically a
-// bug.
+// TestNextAcrossDaylightSavingTransitions characterizes robfig/cron v3.0.1,
+// not a project guarantee: a nonexistent spring-forward time skips the whole
+// day. If an upgrade changes it, update docs/semantics.md §13.
 func TestNextAcrossDaylightSavingTransitions(t *testing.T) {
 	s, err := ParseSpec("30 2 * * *", "America/New_York")
 	require.NoError(t, err)

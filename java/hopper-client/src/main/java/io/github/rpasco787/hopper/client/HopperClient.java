@@ -25,35 +25,22 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A producer-side client for the broker: enqueue, enqueue a batch, cancel and read
- * a job, and nothing a worker needs. The counterpart of client/client.go. It keeps
- * proto types, base64 and raw status codes out of calling code.
+ * Producer-side broker client: enqueue, enqueue a batch, cancel and read a job.
+ * Thread-safe. Calls block (use virtual threads), each under a deadline that is
+ * also cancelled at the broker.
  *
- * <p><b>Calls block, and are meant for virtual threads.</b> Each one runs under a
- * deadline: the client's call timeout, or the {@code Duration} you pass. Java has
- * no {@code context.Context} to carry one, and a call with none would wait on a
- * stuck broker until keepalive gave up. The deadline travels to the broker, so a
- * call that times out is cancelled there too.
- *
- * <p><b>Nothing is retried for you</b> (docs/semantics.md §8). A failed write can be
- * ambiguous: see {@link HopperException#outcomeUnknown()}. An {@link #enqueue} with
- * an idempotency key is safe to retry whenever the outcome is unknown; without one
- * it is not. {@link #enqueueBatch} is not atomic: retry a failed batch whole, with
- * the same stable per-item keys, and never resend an unkeyed batch blindly.
- * {@link #cancel} is idempotent at the broker.
- *
- * <p>Thread-safe.
+ * <p>Nothing is retried for you; see {@link HopperException#outcomeUnknown()}.
+ * {@link #enqueueBatch} is not atomic: retry a failed batch whole with the same
+ * per-item keys.
  */
 public final class HopperClient implements AutoCloseable {
-    /** What a call waits when it is not given its own timeout. */
     static final Duration DEFAULT_CALL_TIMEOUT = Duration.ofSeconds(30);
 
-    /** How long close() lets calls in flight finish before cancelling them. */
     private static final Duration CLOSE_GRACE = Duration.ofSeconds(5);
 
     private final HopperServiceGrpc.HopperServiceBlockingStub stub;
     private final Duration callTimeout;
-    /** The channel this client dialled and must close; null for a wrapped one. */
+    /** Null for a wrapped channel, which the caller owns. */
     private final ManagedChannel owned;
 
     private HopperClient(Channel channel, Duration callTimeout, ManagedChannel owned) {
@@ -63,11 +50,8 @@ public final class HopperClient implements AutoCloseable {
     }
 
     /**
-     * Connects to the brokers {@code target} resolves to, in plaintext, with 30 s calls.
-     * A name that resolves to several addresses gets a connection to each, and unary
-     * calls rotate across them. The connection is lazy: this does not fail because the
-     * broker is down, the first call does, which is what you want in a producer that
-     * starts before its broker does. The client owns the channel; {@link #close()} shuts it down.
+     * Connects in plaintext with 30 s calls, rotating across every address {@code target}
+     * resolves to. Lazy: a down broker fails the first call, not this. {@link #close()} shuts the channel.
      */
     public static HopperClient connect(String target) {
         return builder(target).build();
@@ -87,16 +71,13 @@ public final class HopperClient implements AutoCloseable {
             this.target = Objects.requireNonNull(target, "target");
         }
 
-        /**
-         * Replaces the plaintext default (the broker is a trusted-network prototype that
-         * serves plaintext), for example with {@code TlsChannelCredentials.create()}.
-         */
+        /** Replaces the plaintext default, e.g. with {@code TlsChannelCredentials.create()}. */
         public Builder credentials(ChannelCredentials credentials) {
             this.credentials = Objects.requireNonNull(credentials, "credentials");
             return this;
         }
 
-        /** What a call waits when it is not given its own timeout. Default 30 s. */
+        /** Timeout for calls not given their own. Default 30 s. */
         public Builder callTimeout(Duration callTimeout) {
             this.callTimeout = requirePositive(callTimeout);
             return this;
@@ -109,10 +90,7 @@ public final class HopperClient implements AutoCloseable {
         }
     }
 
-    /**
-     * A client over a channel the caller owns: {@link #close()} leaves it open.
-     * Calls take 30 s unless given their own timeout.
-     */
+    /** A client over a caller-owned channel, which {@link #close()} leaves open. 30 s calls. */
     public static HopperClient wrap(Channel channel) {
         return wrap(channel, DEFAULT_CALL_TIMEOUT);
     }
@@ -135,13 +113,7 @@ public final class HopperClient implements AutoCloseable {
         return stub.withDeadlineAfter(requirePositive(timeout).toNanos(), TimeUnit.NANOSECONDS);
     }
 
-    // enqueue
-
-    /**
-     * Adds one job. There is no automatic retry: a failure can be ambiguous (the write
-     * may have committed), so retrying is the caller's decision, and it is only safe
-     * with an idempotency key.
-     */
+    /** Adds one job. Retrying after a failure is safe only with an idempotency key. */
     public JobResult enqueue(NewJob job) {
         return enqueue(job, callTimeout);
     }
@@ -157,14 +129,9 @@ public final class HopperClient implements AutoCloseable {
         return toResult(response.getJob(), response.getDeduplicated());
     }
 
-    // enqueue batch
-
     /**
-     * Adds jobs in one call. It is <b>not atomic</b>: a failure can leave committed
-     * jobs, and stable idempotency keys deduplicate a retry while the original rows
-     * still exist. Results are in request order.
-     *
-     * @throws NullPointerException naming the entry, before anything is sent, if one is null
+     * Adds jobs in one call, not atomically: a failure can leave committed jobs.
+     * Results are in request order. A null entry throws before anything is sent.
      */
     public List<JobResult> enqueueBatch(List<NewJob> jobs) {
         return enqueueBatch(jobs, callTimeout);
@@ -189,12 +156,7 @@ public final class HopperClient implements AutoCloseable {
         return List.copyOf(results);
     }
 
-    // cancel
-
-    /**
-     * Cancels a job. Idempotent: cancelling an already-cancelled job succeeds, and says
-     * so. A completed or dead job throws {@link JobTerminalException}.
-     */
+    /** Cancels a job, idempotently. A completed or dead job throws {@link JobTerminalException}. */
     public CancelResult cancel(UUID id) {
         return cancel(id, callTimeout);
     }
@@ -211,9 +173,7 @@ public final class HopperClient implements AutoCloseable {
         return new CancelResult(job.id(), job.state(), response.getAlreadyCancelled());
     }
 
-    // get job
-
-    /** Reads a job. A read: its failure never leaves an unknown outcome. */
+    /** Reads a job. */
     public JobResult getJob(UUID id) {
         return getJob(id, callTimeout);
     }
@@ -229,10 +189,7 @@ public final class HopperClient implements AutoCloseable {
         return toResult(response.getJob(), false);
     }
 
-    /**
-     * The broker's id is data we parse, so it can be wrong; that is a broker bug,
-     * not a failed call, so it is not a {@link HopperException}.
-     */
+    /** A malformed id is a broker bug, not a failed call, so not a HopperException. */
     private static JobResult toResult(Job job, boolean deduplicated) {
         UUID id;
         try {
@@ -248,11 +205,8 @@ public final class HopperClient implements AutoCloseable {
     }
 
     /**
-     * Shuts down the channel this client dialled: it stops accepting calls, waits up to
-     * 5 s for those in flight, then cancels them. Does nothing for a client made with
-     * {@link #wrap(Channel)}, whose channel belongs to the caller. If the thread is
-     * interrupted while waiting, the in-flight calls are cancelled at once and the
-     * interrupt is kept.
+     * Shuts down a dialled channel, giving in-flight calls up to 5 s before cancelling them.
+     * Does nothing for a client made with {@link #wrap(Channel)}.
      */
     @Override
     public void close() {

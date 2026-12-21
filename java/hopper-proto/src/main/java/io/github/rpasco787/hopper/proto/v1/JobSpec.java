@@ -7,9 +7,7 @@ package io.github.rpasco787.hopper.proto.v1;
 
 /**
  * <pre>
- * JobSpec is the caller-supplied part of a job: store.EnqueueParams on the
- * wire. It is a separate message from EnqueueRequest so that EnqueueBatch can
- * repeat it without reusing another RPC's request type.
+ * JobSpec is the caller-supplied part of a job (store.EnqueueParams).
  * </pre>
  *
  * Protobuf type {@code hopper.v1.JobSpec}
@@ -123,8 +121,7 @@ private static final long serialVersionUID = 0L;
   private com.google.protobuf.Timestamp runAt_;
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -136,8 +133,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -149,8 +145,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * run_at absent means now. A future value enqueues as SCHEDULED and the
-   * promoter makes it leasable (docs/semantics.md §4).
+   * run_at absent means now; a future value enqueues as SCHEDULED.
    * </pre>
    *
    * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -448,9 +443,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * JobSpec is the caller-supplied part of a job: store.EnqueueParams on the
-   * wire. It is a separate message from EnqueueRequest so that EnqueueBatch can
-   * repeat it without reusing another RPC's request type.
+   * JobSpec is the caller-supplied part of a job (store.EnqueueParams).
    * </pre>
    *
    * Protobuf type {@code hopper.v1.JobSpec}
@@ -809,8 +802,7 @@ private static final long serialVersionUID = 0L;
         com.google.protobuf.Timestamp, com.google.protobuf.Timestamp.Builder, com.google.protobuf.TimestampOrBuilder> runAtBuilder_;
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -821,8 +813,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -837,8 +828,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -856,8 +846,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -875,8 +864,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -901,8 +889,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -919,8 +906,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -932,8 +918,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>
@@ -948,8 +933,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * run_at absent means now. A future value enqueues as SCHEDULED and the
-     * promoter makes it leasable (docs/semantics.md §4).
+     * run_at absent means now; a future value enqueues as SCHEDULED.
      * </pre>
      *
      * <code>.google.protobuf.Timestamp run_at = 4 [json_name = "runAt"];</code>

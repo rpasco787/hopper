@@ -9,8 +9,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
- * Reports one delivery's outcome (worker/confirm.go). Ack and Nack share it so retry policy,
- * bounds and identifier stability cannot drift apart. Each request is built once, so every
+ * Reports one delivery's outcome (worker/confirm.go). Each request is built once, so every
  * retry presents identical identifiers.
  */
 final class Confirmer {
@@ -18,9 +17,8 @@ final class Confirmer {
     static final long CONFIRM_RPC_TIMEOUT_NANOS = 5_000_000_000L;
 
     /**
-     * How an attempt to report an outcome ended. Kept apart because they mean different things to
-     * whoever reads the log: a refused confirmation is a job someone else may now hold, while an
-     * unconfirmed one very likely ran and is about to be redelivered anyway.
+     * How an attempt to report an outcome ended. REFUSED: someone else may now hold the job;
+     * UNCONFIRMED: it very likely ran and will be redelivered.
      */
     enum Outcome {
         CONFIRMED("confirmed"), REFUSED("refused"), UNCONFIRMED("unconfirmed"), ABANDONED("abandoned");
@@ -69,11 +67,8 @@ final class Confirmer {
     }
 
     /**
-     * Runs one confirmation to a conclusion. It stops at the earlier of the local lease deadline
-     * and the forced-shutdown deadline: retrying past the lease is pointless (the broker would
-     * refuse a token the reaper has taken back), and retrying past the shutdown deadline is what
-     * makes a drain overrun its budget. The clock is read immediately before each send, which is
-     * what keeps a result whose deadline passed during a pause from being confirmed.
+     * Retries until the earlier of the local lease deadline and the forced shutdown. The clock is
+     * read right before each send so a result whose deadline passed during a pause isn't confirmed.
      */
     private Result confirm(String op, Function<HopperServiceGrpc.HopperServiceBlockingStub, ?> call) {
         Backoff b = new Backoff();
@@ -110,7 +105,6 @@ final class Confirmer {
             log.log(EventLog.Level.DEBUG, LogMessages.RETRYING_CONFIRMATION,
                     "operation", op, "attempt", attempt, "err", Heartbeat.statusText(failure.getStatus()));
 
-            // The wait is interruptible by the forced shutdown and never outlives the lease it is about.
             long delay = Math.min(b.next().toNanos(), st.deadline() - time.nanoTime());
             if (delay <= 0) {
                 return new Result(Outcome.UNCONFIRMED, StopReason.LEASE_EXPIRED.text());
@@ -127,19 +121,14 @@ final class Confirmer {
     }
 
     /**
-     * Deliberately narrow: UNAVAILABLE and DEADLINE_EXCEEDED describe the network; everything
-     * else describes the job or the store. INTERNAL in particular is not retried: a generic store
-     * failure may be a permanent rejection or an ambiguous commit, and hammering it recovers
-     * neither.
+     * Only network failures retry. Not INTERNAL: a store failure may be a permanent rejection or
+     * an ambiguous commit, and retrying recovers neither.
      */
     private static boolean retryable(StatusRuntimeException e) {
         return Heartbeat.isNetwork(e.getStatus());
     }
 
-    /**
-     * Records what happened. "job confirmed" appears only after the broker accepted the call:
-     * logging completion at handler return would report success for jobs about to be redelivered.
-     */
+    /** Logs the result; "job confirmed" only once the broker accepted the call, not at handler return. */
     static void logConfirmation(EventLog log, String op, Result r) {
         switch (r.outcome()) {
             case CONFIRMED -> log.log(EventLog.Level.INFO, LogMessages.JOB_CONFIRMED,

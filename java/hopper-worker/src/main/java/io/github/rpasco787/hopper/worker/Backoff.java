@@ -7,8 +7,7 @@ import java.util.function.DoubleSupplier;
 /**
  * Reconnect and confirmation retry pacing (worker/backoff.go): 100 ms doubling, a 5 s cap on
  * the nominal delay, then ×[0.75, 1.25) jitter, so the longest wait is 6.25 s. Not thread-safe;
- * each retry loop owns one. The jitter keeps a broker restart from having every worker
- * reconnect in the same few milliseconds, again and again.
+ * each retry loop owns one.
  */
 final class Backoff {
     private static final long BASE_NANOS = 100_000_000L;
@@ -30,8 +29,7 @@ final class Backoff {
 
     /** The next delay; advances the sequence. */
     Duration next() {
-        // The shift is bounded before it happens, as in Go: a shift of 63 or more is negative
-        // or zero, and a non-positive delay is the opposite of backing off.
+        // Bound the shift first: a shift of 63 or more yields a non-positive delay.
         long d = CAP_NANOS;
         if (attempt < 62) {
             long shifted = BASE_NANOS << attempt;

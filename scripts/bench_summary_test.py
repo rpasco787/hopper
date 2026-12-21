@@ -83,8 +83,7 @@ class SummaryTest(unittest.TestCase):
     def test_four_pinned_brokers_share_two_cores(self):
         def row4(out):
             return next(l for l in out.splitlines() if l.startswith('| 4 |'))
-        # Four brokers on CPUs 2-3 saturate at 90% of two cores: 180 in total.
-        # (PostgreSQL below its one shard's 90, so only the brokers can be hot.)
+        # Four brokers on CPUs 2-3 saturate at 180 in total.
         self.assertTrue(row4(bench_summary.summarize(runs(4, [1, 2, 3], pinned=1, broker_cpu=170,
                                                           postgres_cpu=50))).endswith('| none |'))
         self.assertTrue(row4(bench_summary.summarize(runs(4, [1, 2, 3], pinned=1, broker_cpu=185,
@@ -155,10 +154,10 @@ class SummaryTest(unittest.TestCase):
     def test_pinned_postgres_has_one_cpu_per_shard(self):
         def row1(out):
             return next(l for l in out.splitlines() if l.startswith('| 1 |'))
-        # One shard on CPU 0 saturates at 90; two on CPUs 0 and 1 at 180.
+        # 90 per shard.
         self.assertTrue(row1(bench_summary.summarize(runs(1, [1, 2, 3], pinned=1, postgres_cpu=95))).endswith('| postgres |'))
         self.assertTrue(row1(bench_summary.summarize(runs(1, [1, 2, 3], pinned=1, postgres_cpu=170, shards=2))).endswith('| none |'))
-        # A row from before shards (no column) had both CPUs for its one database.
+        # A row with no shards column had both CPUs.
         self.assertTrue(row1(bench_summary.summarize(runs(1, [1, 2, 3], pinned=1, postgres_cpu=170, shards=''))).endswith('| none |'))
 
 if __name__ == '__main__':

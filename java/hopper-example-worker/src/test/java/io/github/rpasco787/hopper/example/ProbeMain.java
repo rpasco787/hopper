@@ -4,9 +4,8 @@ import java.time.Duration;
 import java.util.logging.Logger;
 
 /**
- * The real {@link Main}, plus the two stray outputs a JVM makes by default: a
- * java.util.logging record (grpc-java's logger) and an uncaught exception. MainProcessTest runs
- * it as a child JVM and requires every line it prints to be JSON (plan §6).
+ * The real {@link Main} plus a JUL record and an uncaught exception; MainProcessTest requires
+ * every line it prints to be JSON (plan §6).
  */
 final class ProbeMain {
     private ProbeMain() {}

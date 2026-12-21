@@ -15,8 +15,6 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// brokerQueriesWaitingOnALock counts backends blocked on a lock while running
-// the requested statement pattern.
 func brokerQueriesWaitingOnALock(ctx context.Context, like string) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
@@ -25,9 +23,8 @@ func brokerQueriesWaitingOnALock(ctx context.Context, like string) (int, error) 
 	return n, err
 }
 
-// TestClientDeadlineCancelsTheQuery: a GetJob blocked behind a table lock is
-// abandoned when its caller's deadline passes. The broker hands the RPC's
-// context to pgx, which cancels the statement, so no backend is left waiting.
+// TestClientDeadlineCancelsTheQuery: a GetJob blocked on a table lock is
+// cancelled in PostgreSQL when the caller's deadline passes.
 func TestClientDeadlineCancelsTheQuery(t *testing.T) {
 	ctx := ctxT(t)
 	rpc := newClient(t) // truncates jobs, so it must run before the lock
@@ -62,10 +59,8 @@ func TestClientDeadlineCancelsTheQuery(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "the broker's query is still waiting on the lock")
 }
 
-// TestClientDeadlineCancelsABatchedAck: an Ack blocked behind a table lock,
-// alone in its batch, is abandoned when its caller's deadline passes. The
-// batcher cancels a statement once nobody waits for it, so no backend is
-// left waiting.
+// TestClientDeadlineCancelsABatchedAck: a lone batched Ack blocked on a table
+// lock is cancelled once its caller's deadline passes and nobody waits for it.
 func TestClientDeadlineCancelsABatchedAck(t *testing.T) {
 	ctx := ctxT(t)
 	addr := startBrokerWithConfig(t, postgres.New(pool), broker.Config{

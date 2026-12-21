@@ -11,9 +11,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// scheduleInPast backdates a scheduled row's run_at. Enqueue cannot produce an
-// overdue scheduled row — it would have inserted it 'available' — so a test
-// that needs one writes it directly, the same way expireLease does for leases.
+// scheduleInPast backdates a scheduled row's run_at; Enqueue can't produce an
+// overdue scheduled row (it would insert it 'available').
 func scheduleInPast(t *testing.T, id uuid.UUID, ago time.Duration) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(),
@@ -36,8 +35,8 @@ func TestPromoteDueIgnoresFutureJobs(t *testing.T) {
 	require.Equal(t, store.StateScheduled, readJob(t, j.ID).State)
 }
 
-// TestPromoteDueMakesDelayedJobsLeasable is the §15 row: a delayed job is not
-// leasable when it is enqueued and is leasable after the promoter has run.
+// TestPromoteDueMakesDelayedJobsLeasable is the §15 row: a delayed job becomes
+// leasable only after the promoter runs.
 func TestPromoteDueMakesDelayedJobsLeasable(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -69,15 +68,13 @@ func TestPromoteDueMakesDelayedJobsLeasable(t *testing.T) {
 	require.Equal(t, j.ID, got[0].ID)
 }
 
-// TestPromoteDuePromotesOldestFirst pins the ORDER BY, which is what makes a
-// backlog drain in due order instead of physical order. No sleeps: the rows are
-// backdated, so their relative overdue-ness is exact.
+// TestPromoteDuePromotesOldestFirst pins the ORDER BY: a backlog drains in due
+// order, not physical order.
 func TestPromoteDuePromotesOldestFirst(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
 
-	// Enqueued least-overdue first, so insertion order is the opposite of the
-	// order the promoter must choose.
+	// Inserted least-overdue first, opposite to the order the promoter must pick.
 	var ids []uuid.UUID
 	for _, ago := range []time.Duration{time.Second, 2 * time.Second, 3 * time.Second} {
 		j, _, err := s.Enqueue(ctx, store.EnqueueParams{Queue: "q", RunAt: time.Now().Add(time.Hour)})

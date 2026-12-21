@@ -8,21 +8,9 @@ import tempfile
 import time
 import unittest
 
-# Stands in for docker. It answers the harness's SQL by substring and records
-# events in BENCH_TEST_TRACE. BENCH_TEST_NCPU sets the VM's CPU count,
-# BENCH_TEST_RETRIED the drain's retried jobs, BENCH_TEST_NO_WAITS=1 makes the
-# wait-event sampler come back empty, and BENCH_TEST_STATS_DELAY makes stats
-# collect for that many seconds before printing, as the real one does.
-# The workers are BENCH_TEST_WORKER_IDS (two by default), each with its first
-# 12 characters as hostname, as Docker's are. BENCH_TEST_COMPLETED is the
-# successive answers to a count of completed jobs (the last repeats),
-# BENCH_TEST_LEASED the rows leased now, BENCH_TEST_TICKS_<LABEL> each worker's
-# CPU ticks in the /proc snapshot of that label (default 100),
-# BENCH_TEST_MEMORY each worker's memory limit in bytes, BENCH_TEST_EXITED=1
-# makes the workers exited, and BENCH_TEST_NO_JFR=1 leaves docker cp nothing.
-# The warm-throughput query answers its offset plus 21, so a test sees the offset.
-# Each SQL call names its shard's service (postgres or postgres-1) after -T;
-# shard 1 answers its own counters, rate curve and drain span.
+# Fake docker: answers the harness's SQL by substring, records events in
+# BENCH_TEST_TRACE; BENCH_TEST_* variables shape the answers (COMPLETED is
+# successive completed counts, the last repeating). Shard 1 answers its own data.
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json, os, re, sys, time
 from pathlib import Path
@@ -168,9 +156,8 @@ elif args[0] == 'compose':
                           'offered_rate': 1000, 'max_lag_ms': 5}))
 '''
 
-# Stands in for curl. It counts its calls in BENCH_TEST_CURLS and reports Ack
-# buckets that grow by BENCH_TEST_ACKS calls (default 100, 90% of them under
-# 1 ms) per call. Call number BENCH_TEST_CURL_FAIL fails, as a dead broker would.
+# Stands in for curl: Ack buckets grow by BENCH_TEST_ACKS (default 100, 90%
+# under 1 ms) per call; call number BENCH_TEST_CURL_FAIL fails.
 FAKE_CURL = r'''#!/bin/sh
 n=$(cat "$BENCH_TEST_CURLS" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$BENCH_TEST_CURLS"
 [ "$n" = "${BENCH_TEST_CURL_FAIL:-0}" ] && exit 22
@@ -184,11 +171,10 @@ echo "${b}\"+Inf\"} $((a * n))"
 
 
 def run_bench(root, scenario='drain', **overrides):
-    """Runs scripts/bench.sh against the fake docker; returns the CompletedProcess.
+    """Runs scripts/bench.sh against the fake docker.
 
-    It runs in its own process group, and a run that times out is killed with
-    the whole group: a sampler subshell left behind would outlive the test's
-    temporary directory and then find the real docker on PATH."""
+    A timed-out run is killed with its whole process group: a leftover sampler
+    would outlive the temp directory and then find the real docker on PATH."""
     fake = root / 'docker'
     fake.write_text(FAKE_DOCKER)
     fake.chmod(0o755)
@@ -345,10 +331,8 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('postgres-1:', (evidence_dir(root) / 'postgres.yaml').read_text())
 
     def test_two_shards_sum_their_counters_and_statements(self):
-        # Shard 0's counters grow by 1,000 commits and shard 1's by 2,000, over
-        # JOBS=1000: 3.00 commits a job. Each shard ran 10 ack batches and 5
-        # single acks, and 250 lease calls, for the fake curl's 1,000 Ack RPCs;
-        # each shard reports 500 of the 1,000 jobs completed.
+        # Shard 0's counters grow by 1,000 commits and shard 1's by 2,000 over
+        # 1,000 jobs: 3.00 a job. Each shard reports 500 completed.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, SHARDS='2', JOBS='1000', BENCH_TEST_COMPLETED='500',
@@ -362,11 +346,9 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual((row['ack_batch'], row['ack_fallback_pct']), ('50.0', '1.0'))
             self.assertEqual((row['lease_mean_ms'], row['lease_blks_per_call']), ('0.500', '12.0'))
             self.assertEqual((row['lease_rows_per_call'], row['lease_calls_per_job']), ('4.00', '0.500'))
-            # 140 jobs from the first lease on either shard to the last finish: 2 s.
+            # 140 jobs over 2 s, first lease on either shard to last finish.
             self.assertEqual(row['throughput'], '70')
-            # Leased rows add up across shards: 3 on each.
             self.assertEqual(row['max_leased'], '6')
-            # Wait samples are taken from both shards at once: 4 active on each.
             self.assertEqual(row['active_backends'], '8.00')
             ev = evidence_dir(root)
             for i in (0, 1):
@@ -376,8 +358,7 @@ class BenchmarkTest(unittest.TestCase):
                 self.assertIn('ack_one|5|5', (ev / f'confirmations-{i}.txt').read_text())
             self.assertIn('ack_one|10|10', (ev / 'confirmations.txt').read_text())
             self.assertFalse((ev / 'statements.txt').exists())
-            # The rate curve adds the shards' tenths: 5, 7+2 and 4, counted
-            # from the earliest first lease, to the microsecond.
+            # Shards' tenths are added, from the earliest first lease.
             self.assertIn('0|5\n1|9\n2|4', (ev / 'rate.psv').read_text())
             rate = [e for e in trace(root) if e.startswith('rate sql: ')]
             self.assertEqual(len(rate), 2, rate)
@@ -434,8 +415,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('BROKERS must be 1, 2 or 4', result.stderr)
 
     def test_settings_override_what_the_stack_already_sets(self):
-        # The bench overlay sets the workers' HOPPER_LOG_LEVEL in environment,
-        # where an env_file could not override it.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, WORKER_ENV='HOPPER_LOG_LEVEL=info', BROKER_ENV='HOPPER_MAX_LEASE_BATCH=8',
@@ -541,7 +520,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('PIN=1 needs a Docker VM with at least 8 CPUs; this one has 4', result.stderr)
 
     def test_row_carries_wait_shares_and_lease_cost(self):
-        # The fake reports 1 LWLock and 3 on-CPU backends per sample.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root)
@@ -557,8 +535,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('event|LWLock|LockManager|', waits)
 
     def test_row_carries_lease_rows_and_calls_per_job(self):
-        # The fake's lease statement returned 4.00 rows a call over 250 calls,
-        # for 1,000 jobs (and 1,000 Acks, so the drain's Ack check passes).
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, JOBS='1000', BENCH_TEST_COMPLETED='1000', BENCH_TEST_ACKS='1000')
@@ -570,12 +546,10 @@ class BenchmarkTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, scenario='steady')
-            # Only the waits matter here.
             self.assertTrue((evidence_dir(root) / 'waits.psv').exists(), result.stderr)
 
     def test_no_sample_lands_after_the_run(self):
-        # docker stats takes ~2s per sample; one still in flight when the sampler
-        # stops would append after the row was computed from the file.
+        # A sample in flight when the sampler stops must not land after the row.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, BENCH_TEST_STATS_DELAY='1')
@@ -615,8 +589,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertNotIn('workers consuming', trace(root))
 
     def test_row_carries_commits_wal_and_update_mix_per_job(self):
-        # The fake's counters grow by 1000 commits, 100 syncs, 4,096,000 WAL
-        # bytes, 300 updates and 30 HOT updates between snapshots, over JOBS=1.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root)
@@ -673,8 +645,7 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('the Ack histograms saw 0 calls for 1 jobs', (evidence_dir(root) / 'rejected.txt').read_text())
 
     def test_row_carries_worker_cpu_memory_threads_and_startup(self):
-        # Two workers at 100 ticks (1 s) each since they started, 1,000 jobs
-        # (and 1,000 Acks, so the drain's Ack check passes).
+        # Two workers at 100 ticks (1 s) each, 1,000 jobs.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, JOBS='1000', BENCH_TEST_COMPLETED='1000', BENCH_TEST_ACKS='1000')
@@ -690,7 +661,7 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('lease stream opened', (ev / 'brokers.log').read_text())
 
     def test_steady_counts_worker_cpu_between_its_snapshots(self):
-        # 40 ticks before the measured run and 100 after, on each of two workers: 1.2 s for 1,000 jobs.
+        # 40 ticks before and 100 after on each of two workers: 1.2 s for 1,000 jobs.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, scenario='steady', BENCH_TEST_TICKS_BEFORE='40',
@@ -782,7 +753,6 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('WORKER_MEM must be a size such as 384m or 1g', result.stderr)
 
     def test_drain_reports_warm_throughput_and_its_rate_curve(self):
-        # 1,000 jobs, and 1,000 Acks so the drain's Ack check passes.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, JOBS='1000', WARM_JOBS='100', BENCH_TEST_COMPLETED='1000',
@@ -795,11 +765,7 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn('warm jobs: 100', (evidence_dir(root) / 'machine.txt').read_text())
 
     def test_the_rate_curve_reads_jobs_once_with_its_origin_computed_first(self):
-        # The first lease is a scalar subquery, which PostgreSQL runs once
-        # (an InitPlan). As a join it was planned on the preload's statistics,
-        # which see no completed rows, and a nested loop then re-ran the
-        # min(leased_at) scan for every completed job: the 200,000-job pilot
-        # drain's rate.psv query was still running after 12 minutes.
+        # A join planned on pre-drain statistics became a nested loop per job.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, JOBS='1000', BENCH_TEST_COMPLETED='1000', BENCH_TEST_ACKS='1000')
@@ -820,8 +786,7 @@ class BenchmarkTest(unittest.TestCase):
                 self.assertIn(msg, result.stderr)
 
     def test_steady_warmup_runs_first_and_counts_nothing(self):
-        # 600 jobs completed by the warm-up, 1,600 by the end: the measured run's 1,000
-        # carry the 1,000 commits between the two snapshots.
+        # 600 completed by the warm-up, 1,600 by the end: 1,000 commits over 1,000 jobs.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = run_bench(root, scenario='steady', WARMUP='5', VARIANT='warm', BENCH_TEST_COMPLETED='600,1600')

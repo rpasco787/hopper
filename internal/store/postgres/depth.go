@@ -10,12 +10,9 @@ import (
 
 var _ store.QueueDepthSource = (*Store)(nil)
 
-// QueueDepths uses one statement so all four branches share one snapshot. Each
-// branch repeats its partial index predicate exactly, while completed and
-// cancelled terminal rows are excluded because they do not describe work owed
-// or dead-letter evidence. Each branch still scans every row in its state, so
-// cost grows with the non-terminal backlog. Cost is unmeasured beyond Task 12's
-// burst; Session 11 owns larger-scale measurement.
+// QueueDepths counts jobs per queue and non-terminal state, plus dead. One
+// statement so all branches share a snapshot; each branch repeats its partial
+// index predicate exactly. Cost grows with the non-terminal backlog.
 func (s *Store) QueueDepths(ctx context.Context) ([]store.QueueDepth, error) {
 	rows, err := s.pool.Query(ctx, `
 		select queue, 'available' as state, count(*) as count from jobs where state = 'available' group by queue

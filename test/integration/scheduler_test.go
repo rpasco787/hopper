@@ -18,30 +18,23 @@ import (
 	"github.com/rpasco787/hopper/internal/store/postgres"
 )
 
-// schedulerLockKey mirrors the unexported constant in
-// internal/store/postgres/leadership.go. The tests find the leader through the
-// lock itself rather than a production test hook; if the two ever drift, the
-// leader query below finds no row and the test fails loudly rather than
-// passing vacuously.
+// schedulerLockKey mirrors internal/store/postgres/leadership.go.
 const schedulerLockKey int64 = 7_243_015_119_421_078
 
-// leaderQuery names the process holding the scheduler role, by joining the
-// lock to the session that holds it.
+// leaderQuery names the session holding the scheduler lock.
 const leaderQuery = `
 	select a.application_name, l.pid
 	from pg_locks l join pg_stat_activity a on a.pid = l.pid
 	where l.locktype = 'advisory' and l.granted
 	  and (l.classid::bigint << 32) | l.objid::bigint = $1`
 
-// lockHolder is one row of leaderQuery.
 type lockHolder struct {
 	Name string `db:"application_name"`
 	PID  int32  `db:"pid"`
 }
 
 // lockHolders returns every session holding the scheduler lock. It returns
-// errors rather than calling require because require.Eventually runs its
-// condition on another goroutine, where FailNow must not be called.
+// errors, not require, because Eventually conditions run off the test goroutine.
 func lockHolders(ctx context.Context) ([]lockHolder, error) {
 	rows, err := pool.Query(ctx, leaderQuery, schedulerLockKey)
 	if err != nil {
@@ -50,15 +43,13 @@ func lockHolders(ctx context.Context) ([]lockHolder, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByName[lockHolder])
 }
 
-// heldBy reports whether exactly one session holds the lock and its
-// application name is one of names.
+// heldBy reports whether exactly one session, named in names, holds the lock.
 func heldBy(ctx context.Context, names []string) bool {
 	holders, err := lockHolders(ctx)
 	return err == nil && len(holders) == 1 && slices.Contains(names, holders[0].Name)
 }
 
-// requireLeader returns the single holder of the scheduler lock. More than
-// one holder is impossible for a real advisory lock and fails the test.
+// requireLeader returns the single holder of the scheduler lock.
 func requireLeader(t *testing.T, ctx context.Context) lockHolder {
 	t.Helper()
 	holders, err := lockHolders(ctx)
@@ -67,10 +58,8 @@ func requireLeader(t *testing.T, ctx context.Context) lockHolder {
 	return holders[0]
 }
 
-// identifiedPool is a pool whose every session reports name as its
-// application_name, so the lock's holder can be attributed to one scheduler.
-// MaxConns 4: one connection is spent on the leadership term, the rest serve
-// the term's queries.
+// identifiedPool tags every session with name as application_name. MaxConns 4:
+// one connection holds the leadership term, the rest serve its queries.
 func identifiedPool(t *testing.T, name string) *pgxpool.Pool {
 	t.Helper()
 	cfg := pool.Config().Copy()
@@ -82,15 +71,13 @@ func identifiedPool(t *testing.T, name string) *pgxpool.Pool {
 	return p
 }
 
-// schedulerRun is one scheduler goroutine with its own cancel.
 type schedulerRun struct {
 	name   string
 	cancel context.CancelFunc
 	done   chan error
 }
 
-// schedulerInterval is every test scheduler's leadership-retry and tick
-// period. awaitTakeover's bound is expressed in it.
+// schedulerInterval is the test schedulers' retry and tick period.
 const schedulerInterval = 50 * time.Millisecond
 
 func startScheduler(name string, st store.Store) *schedulerRun {
@@ -105,8 +92,7 @@ func startScheduler(name string, st store.Store) *schedulerRun {
 	return r
 }
 
-// stop cancels the scheduler and joins it. Run returns only on cancellation,
-// so anything other than context.Canceled is a failure.
+// stop cancels and joins the scheduler; Run must return context.Canceled.
 func (r *schedulerRun) stop(t *testing.T) {
 	t.Helper()
 	r.cancel()
@@ -118,28 +104,16 @@ func (r *schedulerRun) stop(t *testing.T) {
 	}
 }
 
-// failoverBudget bounds how long an ungraceful death may leave the role
-// vacant, measured in occurrences of the one-second schedule. Forty rounds
-// under -race (2026-09-22, Docker Desktop on macOS) showed no gap at all: the
-// pending tick fired 0.4-1.0s after the kill, which is the wait for the tick
-// itself rather than for the election. Three occurrences leaves room for a
-// loaded CI box without admitting a failover that is actually slow.
+// failoverBudget bounds how long an ungraceful death may leave the role vacant.
+// Locally the pending tick fires 0.4-1.0s after the kill; 3s leaves CI headroom.
 const failoverBudget = 3 * time.Second
 
-// electionAllowance is what "takes over within one interval" is allowed on
-// top of the interval itself. A loser sleeps at most one interval between
-// attempts, but the attempt that wins still costs work the interval does not
-// cover: PostgreSQL ending the dead session and dropping its lock, the
-// winner's pool acquire and pg_try_advisory_lock round trip, and this test's
-// own polling. Those are milliseconds each; 150ms leaves room for -race and a
-// loaded CI box while still failing a takeover that waited a second interval
-// or more.
+// electionAllowance is the slack on top of one interval for a takeover. It
+// tolerates -race but still fails a takeover that waited a second interval.
 const electionAllowance = 150 * time.Millisecond
 
-// awaitTakeover polls until exactly one of survivors holds the scheduler lock
-// and returns that holder and how long after since it was first observed.
-// The latency is an overestimate by up to one poll plus whatever ran between
-// since and the call, so a bound asserted on it is conservative.
+// awaitTakeover waits until one of survivors holds the lock and returns it with
+// the latency since since (an overestimate, so bounds on it are conservative).
 func awaitTakeover(t *testing.T, ctx context.Context, survivors []string, since time.Time) (string, time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(2 * failoverBudget)
@@ -156,25 +130,15 @@ func awaitTakeover(t *testing.T, ctx context.Context, survivors []string, since 
 	return "", 0
 }
 
-// requireTakeoverWithinOneInterval is the spec's "another takes over within
-// one interval", with the bound stated in electionAllowance.
 func requireTakeoverWithinOneInterval(t *testing.T, latency, interval time.Duration) {
 	t.Helper()
 	require.LessOrEqual(t, latency, interval+electionAllowance,
 		"takeover took %s; one interval is %s plus %s for the winning election", latency, interval, electionAllowance)
 }
 
-// TestSchedulerFailover is the session's acceptance evidence: three
-// schedulers, one fires; its database session is killed; a different one
-// takes over and fires the tick that was pending at the crash — twenty times.
-//
-// Duplicate suppression is not what this test proves. The unique index on
-// (queue, idempotency_key) makes a duplicate key impossible, so a test that
-// only counted rows would pass even if failover were broken. What it proves
-// is that an ungraceful death hands the role to a *different* instance, that
-// the tick pending at that moment is not lost, and that no occurrence is
-// fired twice under different keys — which is what a rewound or
-// mis-computed next_run_at would produce.
+// TestSchedulerFailover: twenty times, the leader's session is killed and
+// another scheduler takes over and fires the pending tick, no occurrence twice.
+// Row counts prove nothing: the idempotency index blocks duplicates.
 func TestSchedulerFailover(t *testing.T) {
 	names := []string{"hopper-sched-0", "hopper-sched-1", "hopper-sched-2"}
 	stores := map[string]store.Store{}
@@ -195,10 +159,8 @@ func failoverRound(t *testing.T, names []string, stores map[string]store.Store) 
 	_, err := pool.Exec(ctx, "truncate jobs, cron_schedules")
 	require.NoError(t, err)
 
-	// Seed on the whole-second lattice that @every 1s occurrences land on
-	// (scheduler.TestEveryRoundsUpToTheNextSecondBoundary): still in the
-	// past, so the first tick is due at once, but aligned so every later
-	// occurrence is an exact number of seconds after it.
+	// Seed in the past on a whole second, where @every 1s ticks land, so the
+	// first tick is due at once.
 	var seed time.Time
 	require.NoError(t, pool.QueryRow(ctx, "select date_trunc('second', now())").Scan(&seed))
 	_, err = postgres.New(pool).UpsertSchedule(ctx, store.CronScheduleSpec{
@@ -227,14 +189,12 @@ func failoverRound(t *testing.T, names []string, stores map[string]store.Store) 
 	leader, pid := holder.Name, holder.PID
 	require.Contains(t, names, leader)
 
-	// P is the tick pending at the moment of the crash.
 	var pending time.Time
 	require.NoError(t, pool.QueryRow(ctx,
 		"select next_run_at from cron_schedules where name = 'failover'").Scan(&pending))
 
-	// The ungraceful loss first: the lock is dropped with no Release. Only
-	// then is the dead instance cancelled, so the survivors win an election a
-	// crash caused, and the instance that died cannot be the one that answers.
+	// Kill the session before cancelling the leader, so the survivors win an
+	// election caused by a crash, not a Release.
 	_, err = pool.Exec(ctx, "select pg_terminate_backend($1)", pid)
 	require.NoError(t, err)
 	killedAt := time.Now()
@@ -244,10 +204,8 @@ func failoverRound(t *testing.T, names []string, stores map[string]store.Store) 
 	survivors := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == leader })
 	successor, latency := awaitTakeover(t, ctx, survivors, killedAt)
 	requireTakeoverWithinOneInterval(t, latency, schedulerInterval)
-	// Wait for the survivor to advance past P, not merely to enqueue it: the
-	// job row appears one statement before the advance (decision 4), so a
-	// condition on the job alone can let the cancel below land between the
-	// two, and the round would never observe the survivor finish the fire.
+	// Wait for the advance, not just the job: the job row lands one statement
+	// earlier, and stopping between the two would leave the fire unfinished.
 	require.Eventually(t, func() bool {
 		return heldBy(ctx, survivors) && jobAt(ctx, pending) && nextRunAt(ctx).After(pending)
 	}, 2*failoverBudget, 10*time.Millisecond,
@@ -263,8 +221,7 @@ func failoverRound(t *testing.T, names []string, stores map[string]store.Store) 
 	assertScheduleIntegrity(t, ctx, "cron_demo", "failover", seed, pending)
 }
 
-// nextRunAt reads the schedule's pending tick, or the zero time on error.
-// Like heldBy, it is safe inside a require.Eventually condition.
+// nextRunAt reads the pending tick, or zero on error (safe inside Eventually).
 func nextRunAt(ctx context.Context) time.Time {
 	var next time.Time
 	if err := pool.QueryRow(ctx,
@@ -274,8 +231,6 @@ func nextRunAt(ctx context.Context) time.Time {
 	return next
 }
 
-// jobAt reports whether a cron_demo job exists for the tick runAt. Like
-// heldBy, it is safe inside a require.Eventually condition.
 func jobAt(ctx context.Context, runAt time.Time) bool {
 	var found bool
 	err := pool.QueryRow(ctx,
@@ -283,18 +238,15 @@ func jobAt(ctx context.Context, runAt time.Time) bool {
 	return err == nil && found
 }
 
-// assertScheduleIntegrity checks the properties the design promises across
-// a failover, and deliberately not "no gaps": the catch-up policy skips
-// occurrences a slow failover missed (docs/semantics.md §13), so a gap is
-// the design working, and only a gap beyond the failover budget is a defect.
-// pending lists the tick outstanding at each kill; every one must have fired.
+// assertScheduleIntegrity checks a failover fired every pending tick, none twice,
+// with no gap over the budget. Smaller gaps are allowed: catch-up skips missed
+// occurrences (docs/semantics.md §13).
 func assertScheduleIntegrity(t *testing.T, ctx context.Context, queue, schedule string, seed time.Time, pending ...time.Time) {
 	t.Helper()
 	assertScheduleIntegrityWithin(t, ctx, queue, schedule, failoverBudget, seed, pending...)
 }
 
-// assertScheduleIntegrityWithin is assertScheduleIntegrity with the largest
-// gap it accepts given as budget.
+// assertScheduleIntegrityWithin is assertScheduleIntegrity with a given gap budget.
 func assertScheduleIntegrityWithin(t *testing.T, ctx context.Context, queue, schedule string, budget time.Duration, seed time.Time, pending ...time.Time) {
 	t.Helper()
 	rows, err := pool.Query(ctx, "select run_at from jobs where queue = $1 order by run_at, id", queue)
@@ -328,11 +280,9 @@ func assertScheduleIntegrityWithin(t *testing.T, ctx context.Context, queue, sch
 	var next time.Time
 	require.NoError(t, pool.QueryRow(ctx,
 		"select next_run_at from cron_schedules where name = $1", schedule).Scan(&next))
-	// Ahead of or equal to the last job, not strictly ahead: stopping the
-	// survivors can land between a tick's enqueue and its advance, which is
-	// decision 4's crash window. The tick is then enqueued and still pending,
-	// and the next leader re-fires it into the idempotency key. Behind the
-	// last job would be a rewound schedule, and that is what this rules out.
+	// Equal is allowed: a stop can land between a tick's enqueue and advance,
+	// and the next leader re-fires into the idempotency key. Behind would be a
+	// rewound schedule.
 	last := runAts[len(runAts)-1]
 	require.False(t, next.Before(last), "next_run_at %s must not trail the last job %s", next, last)
 	if next.Equal(last) {

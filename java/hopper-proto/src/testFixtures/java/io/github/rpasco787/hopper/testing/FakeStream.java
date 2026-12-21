@@ -15,15 +15,10 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * One accepted lease stream, the port of worker/fake_test.go's {@code fakeStream}.
+ * One accepted lease stream (port of worker/fake_test.go's {@code fakeStream}).
  *
- * <p>Credit is per stream on purpose: a broker-wide credit count would let a
- * reconnected stream consume the wakeup meant for its predecessor, which is
- * exactly the confusion the reconnect tests exist to detect.
- *
- * <p>Every wait takes a timeout and fails with an {@link AssertionError} naming
- * what it was waiting for. Nothing here calls a JUnit assertion, and nothing
- * throws on a server thread that a test would then never see.
+ * <p>Credit is per stream on purpose: a broker-wide count would let a reconnected stream take
+ * its predecessor's wakeup, the bug the reconnect tests exist to catch.
  */
 public final class FakeStream {
     private final Subscription sub;
@@ -129,11 +124,7 @@ public final class FakeStream {
         send(job);
     }
 
-    /**
-     * Waits for the client's half-close, which returns, or for its cancellation,
-     * which throws {@code CANCELLED}. A half-close is a clean end: it is what a
-     * graceful worker shutdown looks like from this side.
-     */
+    /** Returns on the client's half-close (a graceful shutdown); throws its status if it ended otherwise. */
     public void idle(Context ctx) throws StatusException {
         Gate.await(done, ctx);
         Status status = endStatus();
@@ -188,7 +179,7 @@ public final class FakeStream {
         return endStatus == null ? "half-closed" : endStatus.toString();
     }
 
-    // The broker's side. These run on the server's call threads.
+    // The broker's side, on server call threads.
 
     void onCredit(int n) {
         lock.lock();

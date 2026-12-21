@@ -14,8 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// twoBrokers resolves one target to both fakes, the way DNS resolves a
-// headless Service or a shared Compose alias to every broker.
+// twoBrokers resolves one target to both fakes, like DNS for a headless Service.
 func twoBrokers(a, b *fake) (string, grpc.DialOption) {
 	r := manual.NewBuilderWithScheme("hoppertest")
 	r.InitialState(resolver.State{Endpoints: []resolver.Endpoint{
@@ -25,10 +24,9 @@ func twoBrokers(a, b *fake) (string, grpc.DialOption) {
 	return "hoppertest:///brokers", grpc.WithResolvers(r)
 }
 
-// TestReconnectingStreamsSpreadAcrossBrokers: both fakes end every lease
-// stream at once, as a broker does when a stream reaches its maximum age, so
-// the worker keeps reopening it. Through round robin the reopened streams
-// reach both brokers; under pick_first they would all go back to the first.
+// TestReconnectingStreamsSpreadAcrossBrokers: with both fakes ending every
+// lease stream, round robin sends reopened streams to both brokers (pick_first
+// would not).
 func TestReconnectingStreamsSpreadAcrossBrokers(t *testing.T) {
 	a, b := startFake(t), startFake(t)
 	for _, f := range []*fake{a, b} {
@@ -49,11 +47,8 @@ func TestReconnectingStreamsSpreadAcrossBrokers(t *testing.T) {
 	require.NoError(t, r.stopAndWait(t))
 }
 
-// TestRoutineAgeOutsDoNotGrowTheReconnectDelay: a broker ends every lease
-// stream at its maximum age, and a worker on a quiet queue delivers nothing in
-// between. A stream that stayed up that long shows the broker is healthy, so
-// reconnecting must not climb the backoff toward its 5s cap; otherwise every
-// routine age-out leaves an idle worker with no stream for seconds.
+// TestRoutineAgeOutsDoNotGrowTheReconnectDelay: a stream that lived long
+// before ending at its maximum age resets the backoff, even with no deliveries.
 func TestRoutineAgeOutsDoNotGrowTheReconnectDelay(t *testing.T) {
 	const lived = 60 * time.Millisecond
 	f := startFake(t)

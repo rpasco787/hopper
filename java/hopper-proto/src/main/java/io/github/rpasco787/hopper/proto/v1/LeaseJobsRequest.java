@@ -124,8 +124,7 @@ private static final long serialVersionUID = 0L;
   public static final int CREDIT_FIELD_NUMBER = 2;
   /**
    * <pre>
-   * credit adds capacity as handlers finish. The worker sends it; the broker
-   * leases up to the running total and no more.
+   * credit adds capacity as handlers finish.
    * </pre>
    *
    * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -137,8 +136,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * credit adds capacity as handlers finish. The worker sends it; the broker
-   * leases up to the running total and no more.
+   * credit adds capacity as handlers finish.
    * </pre>
    *
    * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -662,8 +660,7 @@ private static final long serialVersionUID = 0L;
 
     /**
      * <pre>
-     * credit adds capacity as handlers finish. The worker sends it; the broker
-     * leases up to the running total and no more.
+     * credit adds capacity as handlers finish.
      * </pre>
      *
      * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -674,8 +671,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * credit adds capacity as handlers finish. The worker sends it; the broker
-     * leases up to the running total and no more.
+     * credit adds capacity as handlers finish.
      * </pre>
      *
      * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -689,8 +685,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * credit adds capacity as handlers finish. The worker sends it; the broker
-     * leases up to the running total and no more.
+     * credit adds capacity as handlers finish.
      * </pre>
      *
      * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -706,8 +701,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * credit adds capacity as handlers finish. The worker sends it; the broker
-     * leases up to the running total and no more.
+     * credit adds capacity as handlers finish.
      * </pre>
      *
      * <code>uint32 credit = 2 [json_name = "credit"];</code>

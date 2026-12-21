@@ -2,7 +2,7 @@ package io.github.rpasco787.hopper.client;
 
 import io.grpc.Status;
 
-/** No such job (NOT_FOUND). The counterpart of the Go client's ErrNotFound. */
+/** No such job (NOT_FOUND). */
 public final class JobNotFoundException extends HopperException {
     private static final long serialVersionUID = 1L;
 

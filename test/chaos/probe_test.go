@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Stopping after another connection succeeds must leave the independent
-// probe time to observe recovery, rather than cancel its next sample.
+// TestProbeStopWaitsForRecovery: stop waits for the probe's recovery sample
+// instead of cancelling it.
 func TestProbeStopWaitsForRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

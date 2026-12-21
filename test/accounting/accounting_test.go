@@ -413,11 +413,9 @@ func TestDiagnosticsBeforeWorkerStartingDoNotCreateAProcess(t *testing.T) {
 	require.Equal(t, []accounting.Process{{Pod: "w1", N: 1, Starts: 1, Last: t0.Add(2 * time.Second)}}, rep.Processes)
 }
 
-// TestParseFilteredReconcilesAsParseDoes: a chunk reconciled from only its
-// own lines gets the report every line gives, including where a process's
-// last line falls, which other chunks' lines can decide. Here w1's last line
-// before the kill is about chunk B, and it is what shows the kill came after
-// chunk A's job ran again.
+// TestParseFilteredReconcilesAsParseDoes: a chunk reconciled from its own
+// lines gets the full report, including a process's last-line time set by
+// another chunk's line (here w1's last line, about chunk B).
 func TestParseFilteredReconcilesAsParseDoes(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	aFirst, aSecond, bFirst, bSecond := uuid.New(), uuid.New(), uuid.New(), uuid.New()

@@ -13,8 +13,7 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// TestToStatus is docs/semantics.md §5 turned into wire codes. Each row is a
-// promise to a client about whether retrying can possibly help.
+// TestToStatus checks the docs/semantics.md §5 error-to-code mapping.
 func TestToStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -24,20 +23,12 @@ func TestToStatus(t *testing.T) {
 		{"nil", nil, codes.OK},
 		{"not found", store.ErrNotFound, codes.NotFound},
 		{"wrapped not found", fmt.Errorf("store: ack: %w", store.ErrNotFound), codes.NotFound},
-		// Aborted, not FailedPrecondition: this is a token check that lost a
-		// race, which is exactly what Aborted is for. The client must stop
-		// working on the job, not fix a precondition and retry.
 		{"lease lost", store.ErrLeaseLost, codes.Aborted},
-		// FailedPrecondition, not Canceled: Canceled means *this RPC* was
-		// cancelled by its caller, and every retry interceptor treats it that
-		// way. The job being cancelled is a different fact.
 		{"job cancelled", store.ErrCancelled, codes.FailedPrecondition},
 		{"terminal", &store.TerminalStateError{State: store.StateDead}, codes.FailedPrecondition},
 		{"context cancelled", context.Canceled, codes.Canceled},
 		{"deadline", context.DeadlineExceeded, codes.DeadlineExceeded},
-		// Unavailable only when the store says so: the store knows the
-		// driver, and a bare string that merely looks like a network error
-		// could be anything.
+		// Unavailable only via store.ErrUnavailable, never by string matching.
 		{"unknown", errors.New("connection refused"), codes.Internal},
 		{"database unavailable", fmt.Errorf("store: ack: %w: %w", store.ErrUnavailable, errors.New("dial tcp: connection refused")), codes.Unavailable},
 	} {
@@ -51,9 +42,7 @@ func TestToStatus(t *testing.T) {
 	}
 }
 
-// TestToStatusDoesNotLeakInternals: a client that sends a valid request and
-// gets Internal back has learned that the broker broke, and nothing else. The
-// detail belongs in the broker's logs.
+// Internal carries no detail of the underlying error.
 func TestToStatusDoesNotLeakInternals(t *testing.T) {
 	err := toStatus(fmt.Errorf("store: ack: %w",
 		errors.New(`ERROR: relation "jobs" does not exist (SQLSTATE 42P01)`)))
@@ -62,8 +51,7 @@ func TestToStatusDoesNotLeakInternals(t *testing.T) {
 	require.NotContains(t, err.Error(), "jobs")
 }
 
-// A status built by our own validation must pass through untouched rather than
-// being flattened to Internal.
+// Existing statuses, wrapped or not, pass through unchanged.
 func TestToStatusPassesThroughExistingStatuses(t *testing.T) {
 	in := status.Error(codes.InvalidArgument, "queue is required")
 	require.Equal(t, codes.InvalidArgument, status.Code(toStatus(in)))

@@ -54,8 +54,7 @@ func (c *cluster) run(args ...string) string {
 
 var forwarding = regexp.MustCompile(`^Forwarding from 127\.0\.0\.1:(\d+)`)
 
-// forward port-forwards a free local port to target's remote port for the
-// rest of the test, and returns the local address.
+// forward port-forwards a free local port to target for the rest of the test.
 func (c *cluster) forward(target, remotePort string) string {
 	c.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -67,8 +66,7 @@ func (c *cluster) forward(target, remotePort string) string {
 	lines := bufio.NewScanner(stdout)
 	for lines.Scan() {
 		if m := forwarding.FindStringSubmatch(lines.Text()); m != nil {
-			// kubectl prints a line per connection; keep reading so it never
-			// blocks on a full pipe.
+			// Keep draining so kubectl never blocks on a full pipe.
 			go func() {
 				for lines.Scan() {
 				}
@@ -80,11 +78,8 @@ func (c *cluster) forward(target, remotePort string) string {
 	return ""
 }
 
-// database connects through a port-forward to the Service the broker's DSN
-// names, with the password from the chart's Secret. kubectl port-forward to a
-// Service picks one of its pods and stays on it, so a pool from here dies with
-// that pod: after a failover, call database again for one that reaches the new
-// primary.
+// database connects through a port-forward to the broker DSN's Service. The
+// forward is pinned to one pod, so after a failover call database again.
 func (c *cluster) database() *pgxpool.Pool {
 	c.t.Helper()
 	dsn := c.run("get", "configmap", c.release+"-broker", "-o", "jsonpath={.data.HOPPER_DSN}")
@@ -102,17 +97,13 @@ func (c *cluster) database() *pgxpool.Pool {
 	return pool
 }
 
-// capture follows the log of every pod matching selector, including pods that
-// appear after it starts, one file per pod. A rollout deletes each old pod as
-// soon as its container exits, and the log goes with it, so what old workers
-// did can only be read while they run.
+// capture follows the log of every pod matching selector, including later
+// ones, one file per pod. A deleted pod's log is gone, so it must be read live.
 type capture struct {
 	c             *cluster
 	selector, dir string
 
-	// restarts: follow each pod's container across restarts in place, as a
-	// SIGKILLed container is restarted, appending every container's log to
-	// the pod's file, until the pod is gone (startRestartCapture).
+	// restarts: follow across in-place container restarts (startRestartCapture).
 	restarts bool
 
 	cancel  context.CancelFunc
@@ -128,12 +119,8 @@ func startCapture(c *cluster, selector, dir string) *capture {
 	return newCapture(c, selector, dir, false)
 }
 
-// startRestartCapture is startCapture for pods whose containers are killed
-// and restarted in place. A plain capture stops following a pod once its
-// container has exited, and a re-attach rewrites the file, so a restarted
-// container would either go unread or overwrite what the killed one logged.
-// This one appends each attach's lines that the file lacks, and follows a
-// pod until it is gone.
+// startRestartCapture is startCapture for containers restarted in place: it
+// appends only lines the file lacks and follows each pod until it is gone.
 func startRestartCapture(c *cluster, selector, dir string) *capture {
 	return newCapture(c, selector, dir, true)
 }
@@ -149,9 +136,8 @@ func newCapture(c *cluster, selector, dir string, restarts bool) *capture {
 	return cp
 }
 
-// stop ends the capture and reports every follower that gave up before its
-// pod's log ended. The poller exits before stop waits on the followers, so no
-// follower can be added during the wait. A second call is harmless.
+// stop ends the capture and reports followers that gave up early. The poller
+// exits before the Wait, so no Add races it. Safe to call twice.
 func (cp *capture) stop() error {
 	cp.cancel()
 	<-cp.polling
@@ -161,9 +147,7 @@ func (cp *capture) stop() error {
 	return errors.Join(cp.errs...)
 }
 
-// poll starts a follower for each matching pod it has not seen. A failed
-// listing is retried on the next tick. The test proves the old pods attached
-// before any work existed, and snapshot re-reads the new ones whole.
+// poll starts a follower for each new matching pod; failed listings retry.
 func (cp *capture) poll(ctx context.Context) {
 	for {
 		if out, err := cp.c.cmd(ctx, "get", "pods", "-l", cp.selector,
@@ -180,8 +164,7 @@ func (cp *capture) poll(ctx context.Context) {
 	}
 }
 
-// follow is called only from poll, which is how stop can know that no Add
-// races its Wait.
+// follow is called only from poll, so no Add races stop's Wait.
 func (cp *capture) follow(ctx context.Context, pod string) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -202,12 +185,9 @@ func (cp *capture) follow(ctx context.Context, pod string) {
 	}()
 }
 
-// followToEnd streams pod's log into its file until the log has ended: the
-// container has exited, or the pod is gone after a stream that ran until the
-// container exited. Anything else is retried: a pod still starting, a broken
-// stream, a failed status check, or a stream that closed before the pod's
-// status caught up with its exit. A pod deleted while its stream was broken
-// is an error, because the lines after the break are gone.
+// followToEnd streams pod's log into its file until a clean stream has seen the
+// container exit; anything else retries. A pod deleted while its stream was
+// broken is an error: the lines after the break are gone.
 func (cp *capture) followToEnd(ctx context.Context, pod string) error {
 	path := filepath.Join(cp.dir, pod+".log")
 	clean := false // some attach streamed until the container exited
@@ -232,16 +212,13 @@ func (cp *capture) followToEnd(ctx context.Context, pod string) error {
 		if streamErr == nil {
 			clean = true
 		}
-		// Prints nothing once the pod is gone, its name while the container
-		// runs, and its name and exit code once the container has exited.
+		// Nothing: gone; name: running; name and exit code: exited.
 		out, err := cp.c.cmd(ctx, "get", "pod/"+pod, "--ignore-not-found", "-o",
 			"jsonpath={.metadata.name} {.status.containerStatuses[0].state.terminated.exitCode}").Output()
 		if err == nil {
 			fields := strings.Fields(string(out))
 			gone, exited := len(fields) == 0, len(fields) == 2
 			if cp.restarts {
-				// An exited container is restarted in place: keep following
-				// until the pod itself is gone.
 				exited = false
 			}
 			switch {
@@ -250,8 +227,6 @@ func (cp *capture) followToEnd(ctx context.Context, pod string) error {
 			case gone:
 				return fmt.Errorf("deleted before its log was read to the end (last stream error: %v)", streamErr)
 			}
-			// Still starting or running, or exited after a broken stream, in
-			// which case the next attach re-reads the whole log.
 		}
 		select {
 		case <-ctx.Done():
@@ -261,10 +236,8 @@ func (cp *capture) followToEnd(ctx context.Context, pod string) error {
 	}
 }
 
-// lazyFile creates, and so truncates, its file on the first write. Every
-// attach replays the log from the start, so an attach that streams anything
-// rewrites the whole capture, and one that fails before streaming anything
-// (the pod is gone, or has not started) leaves the previous capture intact.
+// lazyFile truncates its file only on the first write: every attach replays
+// the whole log, and one that streams nothing leaves the previous capture.
 type lazyFile struct {
 	path string
 	f    *os.File
@@ -285,7 +258,6 @@ func (l *lazyFile) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Close reports the first error the file saw.
 func (l *lazyFile) Close() error {
 	if l.f != nil {
 		if err := l.f.Close(); l.err == nil {
@@ -295,14 +267,10 @@ func (l *lazyFile) Close() error {
 	return l.err
 }
 
-// appendFile appends one attach's output to a capture that earlier attaches
-// to the same pod wrote. Every attach replays its container's current log
-// from the start: a re-attach to the same container repeats lines the file
-// has, and an attach to a restarted container brings only new ones. Every log
-// line carries a nanosecond time, so equal lines are the same line, and lines
-// arrive about in time order: a line older than the window before the file's
-// last line is one the file already holds, and a newer one is skipped only if
-// the file holds it.
+// appendFile appends one attach's output, skipping lines the file already
+// holds (each attach replays the current container's log). Lines carry
+// nanosecond times, so equal lines are the same line; a line older than
+// appendWindow before the file's last is a replay.
 type appendFile struct {
 	f       *os.File
 	partial []byte          // an incoming line not yet ended
@@ -311,12 +279,11 @@ type appendFile struct {
 	err     error
 }
 
-// appendWindow is how far out of time order two lines of one log may be.
-// Concurrent goroutines stamp a line before they write it.
+// appendWindow is how far out of time order two lines of one log may be
+// (goroutines stamp a line before writing it).
 const appendWindow = 5 * time.Second
 
-// appendTail is how much of the file's end openAppend reads: far more than
-// any worker logs in appendWindow.
+// appendTail is how much of the file's end openAppend reads.
 const appendTail = 64 << 20
 
 func openAppend(path string) (*appendFile, error) {
@@ -362,7 +329,6 @@ func openAppend(path string) (*appendFile, error) {
 	return a, nil
 }
 
-// lineTime reads a log line's "time".
 func lineTime(line []byte) (time.Time, bool) {
 	var e struct {
 		Time time.Time `json:"time"`
@@ -407,8 +373,7 @@ func (a *appendFile) keep(line []byte) bool {
 	return !a.recent[string(bytes.TrimRight(line, "\n"))]
 }
 
-// Close writes a last line that never ended, as lazyFile would, and reports
-// the first error the file saw.
+// Close writes an unterminated last line, as lazyFile would.
 func (a *appendFile) Close() error {
 	if len(a.partial) > 0 && a.err == nil && a.keep(a.partial) {
 		_, a.err = a.f.Write(a.partial)
@@ -419,9 +384,8 @@ func (a *appendFile) Close() error {
 	return a.err
 }
 
-// attached reports whether every one of pods has a follower whose stream has
-// delivered output. Each worker logs "worker starting" as it starts, so an
-// empty file means kubectl has not attached yet.
+// attached reports whether every pod's log file is non-empty (workers log
+// "worker starting" first, so empty means not attached yet).
 func (cp *capture) attached(pods []string) bool {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -436,9 +400,8 @@ func (cp *capture) attached(pods []string) bool {
 	return true
 }
 
-// ended waits until the followers of pods have returned, which happens when
-// their containers exit. kubectl rollout status can return before that. A
-// follower that gave up returns too, and stop reports why.
+// ended waits for pods' followers to return (rollout status can return
+// earlier). stop reports followers that gave up.
 func (cp *capture) ended(pods []string, timeout time.Duration) error {
 	deadline := time.After(timeout)
 	for _, pod := range pods {
@@ -457,11 +420,8 @@ func (cp *capture) ended(pods []string, timeout time.Duration) error {
 	return nil
 }
 
-// snapshot re-reads the log of pods that are still running, so a line still
-// in flight on a follow stream when the capture stopped is not lost. The
-// kubelet serves only a container's current log file, so once it has rotated
-// the file (10 MiB on kind) the re-read starts mid-log. It is merged into the
-// followed capture, never written over it.
+// snapshot re-reads running pods' logs so lines in flight at stop are kept. It
+// merges rather than overwrites: after a kubelet rotation the re-read starts mid-log.
 func (cp *capture) snapshot(pods []string) {
 	for _, pod := range pods {
 		path := filepath.Join(cp.dir, pod+".log")
@@ -474,10 +434,8 @@ func (cp *capture) snapshot(pods []string) {
 	}
 }
 
-// snapshotAppend is snapshot for a restart capture: it re-reads the current
-// container's log of pods still running and appends the lines the file lacks,
-// as a re-attach does (appendFile), streaming, so memory stays bounded however
-// long the log. snapshot holds a whole log and a set of its lines.
+// snapshotAppend is snapshot for a restart capture, streaming through
+// appendFile so memory stays bounded.
 func (cp *capture) snapshotAppend(pods []string) {
 	for _, pod := range pods {
 		a, err := openAppend(filepath.Join(cp.dir, pod+".log"))
@@ -491,10 +449,8 @@ func (cp *capture) snapshotAppend(pods []string) {
 	}
 }
 
-// mergeLog returns followed's complete lines, then every line of reread that
-// followed lacks, in reread's order. An unterminated last line in followed was
-// cut off mid-stream, and reread holds it whole. Every log line carries a
-// nanosecond timestamp, so equal lines are the same line.
+// mergeLog returns followed's complete lines, then reread's lines that followed
+// lacks. Lines carry nanosecond times, so equal lines are the same line.
 func mergeLog(followed, reread []byte) []byte {
 	followed = followed[:bytes.LastIndexByte(followed, '\n')+1]
 	seen := map[string]bool{}
@@ -510,9 +466,8 @@ func mergeLog(followed, reread []byte) []byte {
 	return out
 }
 
-// TestMergeLogKeepsWhatARotationHid needs no cluster: a re-read that starts
-// mid-log, because the kubelet rotated the file, must not drop what the
-// follower captured before the rotation, and nothing may appear twice.
+// TestMergeLogKeepsWhatARotationHid: a re-read starting mid-log after a
+// rotation drops nothing and duplicates nothing. Needs no cluster.
 func TestMergeLogKeepsWhatARotationHid(t *testing.T) {
 	for _, tc := range []struct{ name, followed, reread, want string }{
 		{"no rotation, a line in flight", "a\nb\n", "a\nb\nc\n", "a\nb\nc\n"},
@@ -526,11 +481,8 @@ func TestMergeLogKeepsWhatARotationHid(t *testing.T) {
 	}
 }
 
-// TestAppendFileFollowsARestartedContainer needs no cluster: each attach to a
-// worker replays its container's log, so a re-attach to the same container
-// adds only what the file lacks, and an attach to the container the kubelet
-// restarted after a kill adds everything it logged, after what the killed one
-// did.
+// TestAppendFileFollowsARestartedContainer: a re-attach adds only missing lines,
+// and a restarted container's log is appended whole. Needs no cluster.
 func TestAppendFileFollowsARestartedContainer(t *testing.T) {
 	line := func(s float64, msg string) string {
 		at := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC).Add(time.Duration(s * float64(time.Second)))
@@ -571,7 +523,6 @@ func TestAppendFileFollowsARestartedContainer(t *testing.T) {
 	require.Equal(t, want, read())
 }
 
-// newCluster reads which cluster, namespace and release the proofs act on.
 func newCluster(t *testing.T) *cluster {
 	return &cluster{t: t,
 		context:   setting("HOPPER_K8S_CONTEXT", "kind-hopper"),
@@ -579,9 +530,7 @@ func newCluster(t *testing.T) *cluster {
 		release:   setting("HOPPER_K8S_RELEASE", "hopper")}
 }
 
-// output runs kubectl to completion and returns its trimmed stdout. Unlike run
-// it never fails the test, so require.Eventually conditions and background
-// samplers, which run on other goroutines, can call it.
+// output is run without failing the test, for use off the test goroutine.
 func (c *cluster) output(ctx context.Context, args ...string) (string, error) {
 	out, err := c.cmd(ctx, args...).Output()
 	if ee, ok := err.(*exec.ExitError); ok {
@@ -604,7 +553,6 @@ func (c *cluster) livePods(selector string) []string {
 	return live
 }
 
-// followed lists every pod the capture has followed, sorted.
 func (cp *capture) followed() []string {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -616,7 +564,6 @@ func (cp *capture) followed() []string {
 	return pods
 }
 
-// setting reads an environment variable, falling back to def.
 func setting(name, def string) string {
 	if v, ok := os.LookupEnv(name); ok && v != "" {
 		return v
@@ -633,7 +580,6 @@ func intSetting(t *testing.T, name string, def int) int {
 	return n
 }
 
-// loadRows reads the run's jobs as the database left them.
 func loadRows(t *testing.T, pool *pgxpool.Pool, run string) []accounting.Row {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -654,7 +600,6 @@ func loadRows(t *testing.T, pool *pgxpool.Pool, run string) []accounting.Row {
 	return out
 }
 
-// readLogs parses every captured pod log in dir, named after its pod.
 func readLogs(t *testing.T, dir string) []accounting.Log {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
@@ -677,7 +622,6 @@ func writeJSON(t *testing.T, path string, v any) {
 	require.NoError(t, os.WriteFile(path, append(b, '\n'), 0o644))
 }
 
-// shutdownOf finds what pod logged about its own shutdown.
 func shutdownOf(rep accounting.Report, pod string) (accounting.Shutdown, bool) {
 	for _, s := range rep.Shutdowns {
 		if s.Pod == pod {

@@ -27,9 +27,8 @@ public interface CancelResponseOrBuilder extends
 
   /**
    * <pre>
-   * already_cancelled is true when the job was cancelled before this call.
-   * Cancel is idempotent so that a retried request is not reported as a
-   * failure; completed and dead jobs still fail with FAILED_PRECONDITION.
+   * already_cancelled: the job was cancelled before this call. Completed and
+   * dead jobs fail with FAILED_PRECONDITION.
    * </pre>
    *
    * <code>bool already_cancelled = 2 [json_name = "alreadyCancelled"];</code>

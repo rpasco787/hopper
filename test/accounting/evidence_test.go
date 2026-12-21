@@ -9,10 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestEvidence judges one conformance scenario's saved evidence again,
-// offline: HOPPER_EVIDENCE names a directory a live scenario wrote
-// (test/chaos, tag conformance). It is how each check is shown able to fail:
-// damage a copy, judge it (docs/design/conformance.md).
+// TestEvidence re-judges a scenario's saved evidence offline from
+// HOPPER_EVIDENCE; damage a copy to show a check can fail
+// (docs/design/conformance.md).
 func TestEvidence(t *testing.T) {
 	dir := os.Getenv("HOPPER_EVIDENCE")
 	if dir == "" {

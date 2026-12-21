@@ -7,34 +7,17 @@ import (
 	"time"
 )
 
-// lifecycle owns shutdown.
-//
-// There is exactly one deadline. Cancelling Run means stop accepting work and
-// drain; a permanent consume failure means the same. The first transition to
-// draining records shutdownAt + ShutdownTimeout, and opening a stream, sending
-// on it, half-closing it, waiting for handlers and retrying confirmations all
-// share that one instant. There is deliberately no second timeout after stream
-// teardown: two sequential budgets would let a worker take twice as long as it
-// was configured to, which is how a pod gets SIGKILLed mid-handler.
-//
-// It also owns the counts. They are kept separately because they call for
-// different responses: handlers still running at the deadline means the budget
-// is too small for the slowest handler, while confirmations still pending means
-// jobs that almost certainly ran are about to be redelivered.
+// lifecycle owns shutdown and the in-flight counts. One deadline, set by the first drain,
+// is shared by every shutdown step.
 type lifecycle struct {
 	log     *slog.Logger
 	timeout time.Duration
 
-	// forceCtx carries the caller's values but not its cancellation, so a
-	// handler can still read a trace id out of the context that started the
-	// worker without being cancelled the instant the caller is. Its own
-	// cancellation is the forced-shutdown signal, and everything the SDK does
-	// on the network descends from it.
+	// forceCtx keeps the caller's values but not its cancellation; cancelling it forces shutdown.
 	forceCtx context.Context
 	force    context.CancelCauseFunc
 
-	// drainSignal is closed when drain begins. The stream writer selects on it
-	// to half-close; nothing else may close it.
+	// drainSignal is closed when drain begins; the stream writer half-closes on it.
 	drainSignal chan struct{}
 	// drained is closed when the last active delivery finishes during drain.
 	drained chan struct{}
@@ -51,11 +34,7 @@ type lifecycle struct {
 	intakeFinished bool
 	drainedClosed  bool
 	stopOnce       sync.Once
-	// deadlineFired records that the budget ran out, and deadlineSnap what was
-	// still in flight at that instant. The verdict has to be this snapshot
-	// rather than a later reading of the counters: an abandoned delivery
-	// decrements them on its way out, so a second look can show an empty,
-	// apparently clean worker that has in fact just dropped a job.
+	// deadlineSnap is what was in flight at the deadline; abandoned deliveries decrement live counters.
 	deadlineFired bool
 	deadlineSnap  counts
 }
@@ -65,9 +44,7 @@ type counts struct {
 	deliveries, acquiring, handlers, confirming int
 }
 
-// newLifecycle installs cancellation handling. It is called before anything
-// dials or opens a stream: a caller who cancels during the dial must get the
-// same bounded drain as one who cancels an hour later.
+// newLifecycle installs cancellation handling; call it before dialing.
 func newLifecycle(ctx context.Context, timeout time.Duration, log *slog.Logger) *lifecycle {
 	forceCtx, force := context.WithCancelCause(context.WithoutCancel(ctx))
 	l := &lifecycle{
@@ -79,10 +56,7 @@ func newLifecycle(ctx context.Context, timeout time.Duration, log *slog.Logger) 
 		drained:     make(chan struct{}),
 		stopped:     make(chan struct{}),
 	}
-	// A context that is already cancelled must put the worker in drain before
-	// newLifecycle returns, not whenever the watcher happens to be scheduled.
-	// Otherwise whether a doomed worker opens a lease stream — and leases jobs
-	// it will immediately abandon — depends on goroutine timing.
+	// Drain now if already cancelled, so no stream is opened.
 	if ctx.Err() != nil {
 		l.beginDrain("caller cancelled")
 		return l
@@ -99,9 +73,7 @@ func (l *lifecycle) watch(ctx context.Context) {
 	}
 }
 
-// beginDrain starts the drain and is safe to call from anywhere, any number of
-// times. Only the first call sets the deadline: a later caller must not be able
-// to extend a shutdown that is already running out of time.
+// beginDrain starts the drain; only the first call sets the deadline.
 func (l *lifecycle) beginDrain(reason string) {
 	l.mu.Lock()
 	if l.draining {
@@ -115,13 +87,9 @@ func (l *lifecycle) beginDrain(reason string) {
 	l.mu.Unlock()
 
 	close(l.drainSignal)
-	// Enforcement is armed from the absolute deadline before logging. A slow
-	// or blocked handler must not be able to extend the shutdown budget merely
-	// by delaying this diagnostic.
+	// Arm enforcement before logging, so a blocked log can't extend the budget.
 	go l.enforceDeadline(deadline)
-	// Task 11 reads this line out of the worker process's stdout to prove the
-	// signal landed while a handler was actually running, so the snapshot has
-	// to be the synchronized one taken above, not a second look from here.
+	// Tests parse this line (test/accounting, test/integration).
 	l.log.Info("shutdown started",
 		"reason", reason,
 		"deadline", deadline.Format(time.RFC3339Nano),
@@ -130,18 +98,13 @@ func (l *lifecycle) beginDrain(reason string) {
 		"running_handlers", snap.handlers)
 }
 
-// enforceDeadline is what makes the budget real. It cannot wait for the drain
-// to finish, because the drain itself may be blocked on a broker that never
-// answered a half-close; the timer has to be able to cancel the transport out
-// from under it.
+// enforceDeadline force-cancels at the deadline; the drain may be blocked on the broker.
 func (l *lifecycle) enforceDeadline(deadline time.Time) {
 	timer := time.NewTimer(max(time.Until(deadline), 0))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		// One synchronized snapshot, taken before anything is cancelled, serves
-		// both the log line and await's verdict. Reading the counters twice
-		// would let the two disagree about the same shutdown.
+		// One snapshot serves both the log line and await's verdict.
 		l.mu.Lock()
 		l.deadlineFired = true
 		l.deadlineSnap = l.countsLocked()
@@ -149,9 +112,7 @@ func (l *lifecycle) enforceDeadline(deadline time.Time) {
 		l.mu.Unlock()
 
 		l.force(ErrShuttingDown)
-		// The four counts by name, as "shutdown started" names its two and the
-		// Java SDK names all four (docs/semantics.md §11 item 4). counts has
-		// only unexported fields, which slog's JSON handler would render {}.
+		// Named fields match the Java SDK (docs/semantics.md §11 item 4); slog would render counts as {}.
 		l.log.Warn("shutdown deadline reached",
 			"active_deliveries", snap.deliveries,
 			"running_handlers", snap.handlers,
@@ -161,32 +122,23 @@ func (l *lifecycle) enforceDeadline(deadline time.Time) {
 	}
 }
 
-// abandonedAtDeadline reports what was in flight when the budget ran out, and
-// whether it ran out at all.
+// abandonedAtDeadline reports what was in flight at the deadline, and whether it fired.
 func (l *lifecycle) abandonedAtDeadline() (counts, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.deadlineSnap, l.deadlineFired
 }
 
-// await blocks until everything has drained or the deadline passes. It returns
-// an error wrapping ErrAbandoned when work was still in flight at the deadline.
+// await blocks until drained or the deadline; ErrAbandoned if work was still in flight.
 func (l *lifecycle) await() error {
 	l.beginDrain("run returned")
-	// consume calls await only after the stream reader has stopped, so no new
-	// delivery can begin beyond this point. Before that point a half-closing
-	// stream may still yield buffered deliveries even though drain has begun.
+	// No new delivery can begin: the stream reader has stopped.
 	l.finishIntake()
 	select {
 	case <-l.drained:
 	case <-l.forceCtx.Done():
 	}
-	// Either branch can win *after* the budget has already run out: abandoning
-	// the last delivery zeroes the counters and closes drained in the same
-	// decrement, so "drained" does not prove the drain was clean. Only the
-	// snapshot taken when the deadline fired distinguishes a worker that
-	// finished from one that gave up, and reporting success for the latter is
-	// how a process exits zero having dropped a job.
+	// drained can win after the deadline, so only the snapshot tells clean from abandoned.
 	snap, fired := l.abandonedAtDeadline()
 	if !fired || snap.deliveries == 0 {
 		return nil
@@ -211,9 +163,7 @@ func (l *lifecycle) finishIntake() {
 	}
 }
 
-// stop releases the lifecycle. It cancels anything still attached to the force
-// context, which is the last line of defence against an SDK goroutine
-// outliving Run.
+// stop releases the lifecycle and cancels the force context.
 func (l *lifecycle) stop() {
 	l.stopOnce.Do(func() {
 		close(l.stopped)
@@ -256,10 +206,7 @@ func (l *lifecycle) closeDrainedLocked() {
 	}
 }
 
-// phase is what a delivery is spending its capacity token on. Every phase is
-// active delivery work: a delivery holds its token from the moment it is read
-// off the stream until its confirmation ends, because a job whose outcome is
-// still unknown has not freed a slot for anything else.
+// phase is what a delivery's capacity token is spent on, from receipt to confirmation.
 type phase int
 
 const (
@@ -269,9 +216,7 @@ const (
 	phaseConfirming
 )
 
-// work is one delivery's claim on the lifecycle. It exists so a delivery that
-// ends early — malformed, refused, abandoned — still decrements exactly the
-// counters it incremented, exactly once.
+// work is one delivery's claim, so each exit decrements exactly what it incremented.
 type work struct {
 	lc  *lifecycle
 	mu  sync.Mutex
@@ -287,13 +232,7 @@ func (l *lifecycle) begin() *work {
 	return &work{lc: l, cur: phaseAcquiring}
 }
 
-// acceptHandler is the linearization point between shutdown and user code.
-//
-// It has to be one atomic decision under the same lock that beginDrain takes.
-// Checking a flag and then starting a handler is two decisions, and a drain
-// that lands between them starts a handler the worker has already promised not
-// to start. Once acceptance wins, that handler is in flight and shutdown waits
-// for it; once drain wins, user code never runs and the job is nacked unstarted.
+// acceptHandler is the linearization point against shutdown, decided under beginDrain's lock.
 func (w *work) acceptHandler() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -311,9 +250,7 @@ func (w *work) acceptHandler() bool {
 	return true
 }
 
-// confirming moves this delivery into its confirmation phase. Handler time and
-// confirmation time are counted separately so a future metric cannot label one
-// as the other.
+// confirming moves this delivery into its confirmation phase.
 func (w *work) confirming() {
 	w.to(phaseConfirming)
 }
@@ -331,8 +268,7 @@ func (w *work) to(next phase) {
 	w.cur = next
 }
 
-// end finishes the delivery. It is idempotent: a delivery is finished once, no
-// matter how many unwinding paths lead here.
+// end finishes the delivery. Idempotent.
 func (w *work) end() {
 	w.mu.Lock()
 	defer w.mu.Unlock()

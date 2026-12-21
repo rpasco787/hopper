@@ -4,9 +4,7 @@ import static io.grpc.MethodDescriptor.generateFullMethodName;
 
 /**
  * <pre>
- * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
- * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
- * Ack/Nack/Heartbeat against it.
+ * HopperService is the whole API.
  * </pre>
  */
 @io.grpc.stub.annotations.GrpcGenerated
@@ -357,9 +355,7 @@ public final class HopperServiceGrpc {
 
   /**
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public interface AsyncService {
@@ -401,10 +397,8 @@ public final class HopperServiceGrpc {
 
     /**
      * <pre>
-     * LeaseJobs is bidirectional so the worker can return credit as handlers
-     * finish. A server-stream cannot carry that signal, and the broker cannot
-     * infer it from Ack: brokers are stateless, so a worker's Ack may land on a
-     * different replica than its stream.
+     * LeaseJobs is bidirectional to carry credit: brokers are stateless, so an
+     * Ack may reach a different replica than the stream and can't signal it.
      * </pre>
      */
     default io.grpc.stub.StreamObserver<io.github.rpasco787.hopper.proto.v1.LeaseJobsRequest> leaseJobs(
@@ -437,9 +431,7 @@ public final class HopperServiceGrpc {
   /**
    * Base class for the server implementation of the service HopperService.
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public static abstract class HopperServiceImplBase
@@ -453,9 +445,7 @@ public final class HopperServiceGrpc {
   /**
    * A stub to allow clients to do asynchronous rpc calls to service HopperService.
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public static final class HopperServiceStub
@@ -513,10 +503,8 @@ public final class HopperServiceGrpc {
 
     /**
      * <pre>
-     * LeaseJobs is bidirectional so the worker can return credit as handlers
-     * finish. A server-stream cannot carry that signal, and the broker cannot
-     * infer it from Ack: brokers are stateless, so a worker's Ack may land on a
-     * different replica than its stream.
+     * LeaseJobs is bidirectional to carry credit: brokers are stateless, so an
+     * Ack may reach a different replica than the stream and can't signal it.
      * </pre>
      */
     public io.grpc.stub.StreamObserver<io.github.rpasco787.hopper.proto.v1.LeaseJobsRequest> leaseJobs(
@@ -553,9 +541,7 @@ public final class HopperServiceGrpc {
   /**
    * A stub to allow clients to do synchronous rpc calls to service HopperService.
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public static final class HopperServiceBlockingV2Stub
@@ -608,10 +594,8 @@ public final class HopperServiceGrpc {
 
     /**
      * <pre>
-     * LeaseJobs is bidirectional so the worker can return credit as handlers
-     * finish. A server-stream cannot carry that signal, and the broker cannot
-     * infer it from Ack: brokers are stateless, so a worker's Ack may land on a
-     * different replica than its stream.
+     * LeaseJobs is bidirectional to carry credit: brokers are stateless, so an
+     * Ack may reach a different replica than the stream and can't signal it.
      * </pre>
      */
     @io.grpc.ExperimentalApi("https://github.com/grpc/grpc-java/issues/10918")
@@ -646,9 +630,7 @@ public final class HopperServiceGrpc {
   /**
    * A stub to allow clients to do limited synchronous rpc calls to service HopperService.
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public static final class HopperServiceBlockingStub
@@ -724,9 +706,7 @@ public final class HopperServiceGrpc {
   /**
    * A stub to allow clients to do ListenableFuture-style rpc calls to service HopperService.
    * <pre>
-   * HopperService is the whole API. Producers call Enqueue/EnqueueBatch/Cancel,
-   * operators call GetJob/ListJobs, and workers hold a LeaseJobs stream and call
-   * Ack/Nack/Heartbeat against it.
+   * HopperService is the whole API.
    * </pre>
    */
   public static final class HopperServiceFutureStub

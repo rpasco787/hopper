@@ -4,13 +4,8 @@
 // 	protoc        (unknown)
 // source: hopper/v1/hopper.proto
 
-// Package hopper.v1 is the wire contract for the broker. It is the only way
-// into hopper from outside the process: workers, producers and the CLI all
-// speak it, and none of them has a database connection.
-//
-// Behaviour is specified in docs/semantics.md, which is authoritative. The
-// comments here say what each field means on the wire; they do not restate the
-// guarantees.
+// Package hopper.v1 is the broker's wire contract. docs/semantics.md is
+// authoritative for behaviour.
 
 package hopperv1
 
@@ -31,9 +26,8 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// JobState mirrors store.State (docs/semantics.md §2). UNSPECIFIED is never
-// stored; it is proto3's zero value and reaching the broker with it is a
-// client bug, which the broker reports as InvalidArgument rather than guessing.
+// JobState mirrors store.State. UNSPECIFIED is never stored; the broker
+// rejects it as InvalidArgument.
 type JobState int32
 
 const (
@@ -95,20 +89,16 @@ func (JobState) EnumDescriptor() ([]byte, []int) {
 	return file_hopper_v1_hopper_proto_rawDescGZIP(), []int{0}
 }
 
-// Job is a row of the jobs table on the wire. Nullable columns are `optional`
-// scalars or message fields, both of which are pointers in Go, so a NULL in
-// Postgres and an absent field on the wire are the same thing.
+// Job is a jobs row. An absent field on the wire is NULL in Postgres.
 type Job struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Queue string                 `protobuf:"bytes,2,opt,name=queue,proto3" json:"queue,omitempty"`
-	// payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-	// imposes additional Unicode/numeric constraints. Empty payload stores {}.
-	// Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+	// payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+	// jsonb rejects (some Unicode/numerics) are Internal.
 	Payload []byte   `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
 	State   JobState `protobuf:"varint,4,opt,name=state,proto3,enum=hopper.v1.JobState" json:"state,omitempty"`
-	// priority is int32 on the wire and smallint in Postgres; protobuf has no
-	// 16-bit integer. The broker range-checks it.
+	// priority is a smallint in Postgres; the broker range-checks it.
 	Priority       int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
 	RunAt          *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=run_at,json=runAt,proto3" json:"run_at,omitempty"`
 	Attempts       int32                  `protobuf:"varint,7,opt,name=attempts,proto3" json:"attempts,omitempty"`
@@ -275,16 +265,13 @@ func (x *Job) GetFinishedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-// JobSpec is the caller-supplied part of a job: store.EnqueueParams on the
-// wire. It is a separate message from EnqueueRequest so that EnqueueBatch can
-// repeat it without reusing another RPC's request type.
+// JobSpec is the caller-supplied part of a job (store.EnqueueParams).
 type JobSpec struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Queue    string                 `protobuf:"bytes,1,opt,name=queue,proto3" json:"queue,omitempty"`
 	Payload  []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
 	Priority int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`
-	// run_at absent means now. A future value enqueues as SCHEDULED and the
-	// promoter makes it leasable (docs/semantics.md §4).
+	// run_at absent means now; a future value enqueues as SCHEDULED.
 	RunAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=run_at,json=runAt,proto3" json:"run_at,omitempty"`
 	// max_attempts absent or 0 takes the store default of 5.
 	MaxAttempts    int32   `protobuf:"varint,5,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
@@ -412,9 +399,8 @@ func (x *EnqueueRequest) GetJob() *JobSpec {
 type EnqueueResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Job   *Job                   `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
-	// deduplicated is true when an existing job with the same (queue,
-	// idempotency_key) was returned and nothing was inserted. The request's
-	// payload, priority and run_at were then ignored (docs/semantics.md §8).
+	// deduplicated: an existing job with the same (queue, idempotency_key) was
+	// returned and this request's fields were ignored.
 	Deduplicated  bool `protobuf:"varint,2,opt,name=deduplicated,proto3" json:"deduplicated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -464,10 +450,8 @@ func (x *EnqueueResponse) GetDeduplicated() bool {
 	return false
 }
 
-// EnqueueBatchRequest is non-atomic. Broker validation runs before writes;
-// PostgreSQL can reject additional inputs after earlier items commit. A store
-// or response-size failure does not imply rollback. Retry with stable keys;
-// deduplication lasts only while the corresponding rows exist.
+// EnqueueBatchRequest is not atomic: an error can follow committed items, so
+// retry with stable idempotency keys.
 type EnqueueBatchRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Jobs          []*JobSpec             `protobuf:"bytes,1,rep,name=jobs,proto3" json:"jobs,omitempty"`
@@ -604,9 +588,8 @@ func (x *CancelRequest) GetId() string {
 type CancelResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Job   *Job                   `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
-	// already_cancelled is true when the job was cancelled before this call.
-	// Cancel is idempotent so that a retried request is not reported as a
-	// failure; completed and dead jobs still fail with FAILED_PRECONDITION.
+	// already_cancelled: the job was cancelled before this call. Completed and
+	// dead jobs fail with FAILED_PRECONDITION.
 	AlreadyCancelled bool `protobuf:"varint,2,opt,name=already_cancelled,json=alreadyCancelled,proto3" json:"already_cancelled,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
@@ -749,13 +732,11 @@ type ListJobsRequest struct {
 	Queue string                 `protobuf:"bytes,1,opt,name=queue,proto3" json:"queue,omitempty"`
 	// states empty means every state.
 	States []JobState `protobuf:"varint,2,rep,packed,name=states,proto3,enum=hopper.v1.JobState" json:"states,omitempty"`
-	// limit is the page size. 0 takes the default of 100 and anything above 1000
-	// is clamped to 1000; negative is InvalidArgument. A page whose messages
-	// exceed the 4 MiB transport ceiling fails with ResourceExhausted, so a
-	// caller listing jobs with large payloads should request a smaller limit.
+	// limit: 0 means 100, max 1000. A page over 4 MiB fails with
+	// ResourceExhausted; use a smaller limit for large payloads.
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	// page_token is the last ID on the previous page; ordering is by ID,
-	// not exact created_at or commit order. Pages are not a database snapshot.
+	// page_token is the last ID of the previous page. Pages are ordered by ID and
+	// are not a snapshot.
 	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -822,7 +803,7 @@ func (x *ListJobsRequest) GetPageToken() string {
 type ListJobsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Jobs  []*Job                 `protobuf:"bytes,1,rep,name=jobs,proto3" json:"jobs,omitempty"`
-	// Empty ends traversal. A nonempty token may lead to one final empty page.
+	// Empty means done; a nonempty token may still yield an empty page.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -872,19 +853,16 @@ func (x *ListJobsResponse) GetNextPageToken() string {
 	return ""
 }
 
-// Subscription opens a lease stream. It must be the first message on the
-// stream; anything else is InvalidArgument.
+// Subscription must be the first message on a lease stream.
 type Subscription struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Queues []string               `protobuf:"bytes,1,rep,name=queues,proto3" json:"queues,omitempty"`
-	// worker_id is recorded on leased rows for observability only. It is never
-	// used for authorization; the lease_id is the only token that matters.
+	// worker_id is for observability only; lease_id is the only lease token.
 	WorkerId string `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	// lease_duration absent takes the broker's default.
 	LeaseDuration *durationpb.Duration `protobuf:"bytes,3,opt,name=lease_duration,json=leaseDuration,proto3" json:"lease_duration,omitempty"`
-	// credit is free worker capacity now, after subtracting handlers still
-	// running from a previous stream. Further credits return freed slots.
-	// This is cooperative flow control, not a delivery acknowledgment.
+	// credit is free handler capacity, excluding handlers still running from a
+	// previous stream.
 	Credit        uint32 `protobuf:"varint,4,opt,name=credit,proto3" json:"credit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1023,8 +1001,7 @@ type LeaseJobsRequest_Subscribe struct {
 }
 
 type LeaseJobsRequest_Credit struct {
-	// credit adds capacity as handlers finish. The worker sends it; the broker
-	// leases up to the running total and no more.
+	// credit adds capacity as handlers finish.
 	Credit uint32 `protobuf:"varint,2,opt,name=credit,proto3,oneof"`
 }
 

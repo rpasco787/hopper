@@ -19,10 +19,8 @@ const (
 	msgNotConfirmed  = "lease not confirmed; leaving the job to be redelivered"
 )
 
-// TestConformanceQuietRun: one stack, nothing broken, one contract after
-// another (docs/semantics.md §1, §4, §6, §7, §10). Every step is judged by
-// accounting.Judge on the evidence it saves, so a copy of that evidence is
-// judged again by the same rules (go test -tags evidence).
+// TestConformanceQuietRun: one unbroken stack, one contract after another
+// (docs/semantics.md §1, §4, §6, §7, §10), each judged by accounting.Judge.
 func TestConformanceQuietRun(t *testing.T) {
 	c := conform(t, "quiet")
 	var burst string

@@ -1,22 +1,8 @@
 package io.github.rpasco787.hopper.worker;
 
 /**
- * The exact messages of the log contract (docs/design/java-worker-sdk.md, Logs): the Go SDK's
- * and cmd/worker's text, which test/accounting, the chaos suite and scripts/bench.sh read. A
- * renamed message makes completed jobs look never started, so these never change alone.
- *
- * <ul>
- *   <li>Example worker: {@link #WORKER_STARTING}, {@link #WORKER_STOPPED}.
- *   <li>Stream: {@link #STREAM_OPENED}, {@link #STREAM_CLOSED}, {@link #STREAM_FAILED_RECONNECTING},
- *       {@link #STREAM_CLOSED_RECONNECTING}, {@link #NOT_REOPENING}.
- *   <li>Shutdown: {@link #SHUTDOWN_STARTED}, {@link #SHUTDOWN_DEADLINE_REACHED}.
- *   <li>Delivery: {@link #JOB_STARTED}, {@link #HANDLER_FINISHED}, {@link #JOB_CONFIRMED},
- *       {@link #NACKING_UNSTARTED}, {@link #LEASE_NOT_CONFIRMED}, {@link #MALFORMED_DELIVERY}.
- *   <li>Losses (accounting's lossMessages): {@link #LEASE_EXPIRED_LOCALLY}, {@link #HEARTBEAT_REJECTED},
- *       {@link #LEASE_EXPIRED_ON_RENEWAL}, {@link #CONFIRMATION_REFUSED}, {@link #UNCONFIRMED_LEASE_RAN_OUT},
- *       {@link #UNCONFIRMED_SHUTTING_DOWN}, {@link #RETURNED_AFTER_DEADLINE}.
- *   <li>Diagnostics: {@link #RETRYING_CONFIRMATION}, {@link #CAPACITY_OVER_RELEASED}.
- * </ul>
+ * The log contract's exact messages, matching the Go SDK. test/accounting, the chaos suite and
+ * scripts/bench.sh parse them, so never change one without the Go side and those readers.
  */
 public final class LogMessages {
     public static final String WORKER_STARTING = "worker starting";

@@ -9,9 +9,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// Broker is the broker process's hopper metrics. It implements store.Observer,
-// so wrapping the store with it counts every transition the process commits,
-// including the reaper's and the scheduler's, which never pass through an RPC.
+// Broker is the broker process's hopper metrics. As a store.Observer it also
+// counts transitions that never pass through an RPC (reaper, scheduler).
 type Broker struct {
 	enqueued, completed, failed, dead, expired *prometheus.CounterVec
 	wait, run                                  *prometheus.HistogramVec
@@ -26,8 +25,7 @@ var _ store.Observer = (*Broker)(nil)
 const OtherQueue = "_other"
 
 // NewBroker creates the broker metrics, pre-creates every series for queues
-// and OtherQueue at zero, and registers them with reg. It returns the
-// registration error rather than panicking.
+// and OtherQueue at zero, and registers them with reg.
 func NewBroker(reg prometheus.Registerer, queues []string) (*Broker, error) {
 	b := &Broker{
 		enqueued: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -129,8 +127,7 @@ func (b *Broker) Leased(jobs []store.Job) {
 			continue
 		}
 		wait := job.LeasedAt.Sub(job.RunAt)
-		// Both instants come from the database, so this cannot normally be
-		// negative; clamp rather than emit an invalid duration if it is.
+		// Both instants are database times; clamp just in case.
 		if wait < 0 {
 			wait = 0
 		}
@@ -138,8 +135,7 @@ func (b *Broker) Leased(jobs []store.Job) {
 	}
 }
 
-// Completed records one committed Ack and its lease-to-Ack duration when the
-// row carried a lease timestamp.
+// Completed records one committed Ack and, if leasedAt is set, its run time.
 func (b *Broker) Completed(queue string, leasedAt, finishedAt time.Time) {
 	label := b.label(queue)
 	b.completed.WithLabelValues(label).Inc()
@@ -162,8 +158,7 @@ func (b *Broker) Nacked(queue string, dead bool) {
 	}
 }
 
-// LeaseExpired records one lease reclaimed by the reaper and, when
-// applicable, a transition to dead.
+// LeaseExpired records one lease reclaimed by the reaper and, if dead, a transition to dead.
 func (b *Broker) LeaseExpired(queue string, dead bool) {
 	label := b.label(queue)
 	b.expired.WithLabelValues(label).Inc()

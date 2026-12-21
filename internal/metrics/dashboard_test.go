@@ -46,9 +46,8 @@ func loadDashboard(t *testing.T) (string, []dashboardTarget) {
 	return dash.UID, targets
 }
 
-// TestDashboardReferencesOnlyRealMetrics is a spelling check: every metric the
-// dashboard names must be a family some hopper process actually exports, so a
-// rename in code fails here instead of rendering as an empty panel.
+// TestDashboardReferencesOnlyRealMetrics checks every metric the dashboard
+// names is exported, so a rename fails here instead of as an empty panel.
 func TestDashboardReferencesOnlyRealMetrics(t *testing.T) {
 	uid, targets := loadDashboard(t)
 	require.Equal(t, "hopper-queue", uid)
@@ -87,9 +86,7 @@ func TestDashboardReferencesOnlyRealMetrics(t *testing.T) {
 }
 
 // TestDashboardQueryShape enforces the aggregation rules of docs/semantics.md
-// §14: depth is replicated, so it is read from fresh (broker, shard) samples
-// only, deduped across brokers with max per shard, then summed across shards,
-// never summed raw; quantiles keep queue; rates track the scrape.
+// §14 (fresh depth only, max per shard, never summed raw; quantiles keep queue).
 // deploy/prometheus/queries_test.yml copies these expressions; keep in sync.
 func TestDashboardQueryShape(t *testing.T) {
 	_, targets := loadDashboard(t)

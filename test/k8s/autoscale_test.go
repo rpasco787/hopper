@@ -23,8 +23,7 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// autoscaler is the release's worker ScaledObject as the cluster runs it, the
-// HPA KEDA made from it, and the pods they scale.
+// autoscaler is the release's worker ScaledObject, its KEDA HPA and pods.
 type autoscaler struct {
 	c                  *cluster
 	name, hpa          string
@@ -55,8 +54,7 @@ func scaledWorkers(c *cluster) *autoscaler {
 	require.NoError(c.t, json.Unmarshal([]byte(raw), &so))
 	require.Len(c.t, so.Spec.Triggers, 1, "ScaledObject/%s triggers", name)
 	md := so.Spec.Triggers[0].Metadata
-	// http://<service>.<namespace>.svc:<port>, which the API server's service
-	// proxy reaches without a port-forward.
+	// http://<service>.<namespace>.svc:<port>, reached via the API server's service proxy.
 	server, err := url.Parse(md["serverAddress"])
 	require.NoError(c.t, err)
 	host := strings.Split(server.Hostname(), ".")
@@ -84,8 +82,7 @@ type scaleState struct {
 	fallback                      string  // the ScaledObject's Fallback condition: True, False or empty
 }
 
-// prom runs an instant query against the Prometheus KEDA reads, and returns
-// each series' value. It never fails the test.
+// prom runs an instant query against KEDA's Prometheus. It never fails the test.
 func (a *autoscaler) prom(ctx context.Context, query string) ([]float64, error) {
 	raw, err := a.c.output(ctx, "get", "--raw", a.promPath+"?query="+url.QueryEscape(query))
 	if err != nil {
@@ -110,8 +107,7 @@ func (a *autoscaler) prom(ctx context.Context, query string) ([]float64, error) 
 	return values, nil
 }
 
-// brokerAges returns how old each of the release's brokers' last depth sample
-// is, in seconds: one value per broker Prometheus still scrapes.
+// brokerAges returns each scraped broker's depth-sample age in seconds.
 func (a *autoscaler) brokerAges(ctx context.Context) ([]float64, error) {
 	return a.prom(ctx, fmt.Sprintf(`time() - hopper_queue_depth_last_sample_timestamp_seconds{namespace=%q, job=%q}`,
 		a.c.namespace, a.c.release+"-broker"))
@@ -157,8 +153,7 @@ func (a *autoscaler) read(ctx context.Context) (scaleState, error) {
 	return s, err
 }
 
-// assertSettled checks that s rests at n idle workers: a known depth of zero,
-// no fallback, n wanted and running, and none pending or terminating.
+// assertSettled checks that s rests at n idle workers with a known zero depth.
 func assertSettled(t assert.TestingT, s scaleState, n int) {
 	assert.True(t, s.known, "depth unknown")
 	assert.Zero(t, s.depth, "depth")
@@ -168,8 +163,8 @@ func assertSettled(t assert.TestingT, s scaleState, n int) {
 	assert.Zero(t, s.pending+s.terminating, "pending or terminating")
 }
 
-// settle waits until the autoscaler rests at its minimum, reading a known
-// depth of zero, so every pod a run sees beyond those was made for the run.
+// settle waits until the autoscaler rests idle at its minimum, so every extra
+// pod a run sees was made for the run.
 func (a *autoscaler) settle(t *testing.T) {
 	t.Helper()
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
@@ -180,8 +175,7 @@ func (a *autoscaler) settle(t *testing.T) {
 	}, 5*time.Minute, 2*time.Second, "ScaledObject/%s never settled at %d idle workers", a.name, a.min)
 }
 
-// timeline samples the autoscaler every 2s into a CSV file until stop, and
-// keeps what the proof asserts about it.
+// timeline samples the autoscaler every 2s into a CSV file until stop.
 type timeline struct {
 	cancel context.CancelFunc
 	done   chan struct{} // closed when sampling has ended
@@ -191,8 +185,7 @@ type timeline struct {
 	timelineSummary
 }
 
-// timelineSummary is what a timeline saw. A read cut short by stop is not a
-// failure.
+// timelineSummary is what a timeline saw; a read cut short by stop is not a failure.
 type timelineSummary struct {
 	samples, failures int
 	firstErr          error
@@ -249,8 +242,7 @@ func startTimeline(read func(context.Context) (scaleState, error), path string) 
 	return tl, nil
 }
 
-// stop ends the sampling and reports whether the file was written. It can be
-// called again: the proof stops the timeline, and its cleanup stops it again.
+// stop ends sampling and returns the file's close error. Safe to call twice.
 func (tl *timeline) stop() error {
 	tl.cancel()
 	<-tl.done
@@ -305,9 +297,8 @@ func TestAutoscalingRedeliversNothing(t *testing.T) {
 	first := c.livePods(a.selector)
 	cp := startCapture(c, a.selector, dir)
 	t.Cleanup(func() { _ = cp.stop() })
-	// The workers already running must be streaming before any work exists;
-	// the capture picks up every pod the scale-up adds as it appears, and an
-	// attach replays a log from its start.
+	// Running workers must stream before work exists; the capture picks up
+	// scaled-up pods as they appear.
 	require.Eventually(t, func() bool { return cp.attached(first) }, time.Minute, 200*time.Millisecond,
 		"the first workers' logs never attached")
 
@@ -343,8 +334,7 @@ func TestAutoscalingRedeliversNothing(t *testing.T) {
 	}
 	enqueued := time.Now()
 
-	// Up: every replica the ScaledObject allows must be running, so the peak
-	// is capacity, not a number on paper.
+	// Up: every allowed replica must actually run.
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		s, err := a.read(bg)
 		if assert.NoError(ct, err) {
@@ -357,13 +347,10 @@ func TestAutoscalingRedeliversNothing(t *testing.T) {
 		"%d jobs never finished", jobs)
 	drained := time.Since(enqueued)
 
-	// Down: back to the minimum once the backlog has stayed gone for the
-	// scale-down stabilization window, and settled as at the start: the
-	// removed pods gone, the depth known to be 0, no fallback.
+	// Down: back to the minimum after the stabilization window.
 	a.settle(t)
-	// settle's read and the timeline's 2-second sampling are independent. Wait
-	// until the evidence itself has captured the settled state before using its
-	// final row as the proof's record.
+	// The timeline samples independently of settle; wait for it to record the
+	// settled state too.
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
 		assertSettled(ct, tl.summary().last, a.min)
 	}, 10*time.Second, 200*time.Millisecond, "the timeline never recorded the settled state")
@@ -398,9 +385,7 @@ func TestAutoscalingRedeliversNothing(t *testing.T) {
 		"-o", "jsonpath={.items[*].status.containerStatuses[*].restartCount}")) {
 		require.Equal(t, "0", n, "a surviving worker restarted")
 	}
-	// The timeline is the evidence the Outcome quotes, so it must hold the
-	// whole cycle: every read answered, the peak it saw is the one asserted
-	// above, the depth it read demanded every worker, and it ends settled.
+	// The timeline is the quoted evidence, so it must hold the whole cycle.
 	tls := tl.summary()
 	require.Zero(t, tls.failures, "timeline reads failed; the first: %v", tls.firstErr)
 	require.Equal(t, a.max, tls.peakRunning, "the timeline's peak of running workers")

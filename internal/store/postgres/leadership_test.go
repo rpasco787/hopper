@@ -15,9 +15,7 @@ import (
 // testLeaderTTL is long enough that no test holder lapses unless it means to.
 const testLeaderTTL = time.Minute
 
-// advisoryLockCount is the independent check from docs/plans decision 2: it
-// reads pg_locks directly rather than trusting the cheap `select 1` that
-// Check itself performs, so it can verify a Check pass or fail is honest.
+// advisoryLockCount reads pg_locks, independent of Check.
 func advisoryLockCount(t *testing.T, ctx context.Context, key int64) int {
 	t.Helper()
 	var n int
@@ -61,21 +59,14 @@ func TestLeadershipIsRealInPgLocks(t *testing.T) {
 	require.Zero(t, advisoryLockCount(t, ctx, schedulerLockKey))
 }
 
-// TestCheckFailsAfterTheSessionDies kills the leader's own backend from a
-// second connection, which is what an ungraceful death of the leading process
-// looks like to PostgreSQL. It finds the pid from pg_locks rather than
-// exposing a test-only accessor on Leadership.
+// Kills the leader's backend, as an ungraceful process death looks to PostgreSQL.
 func TestCheckFailsAfterTheSessionDies(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
 
 	lead, err := s.TryLeadership(ctx, testLeaderTTL)
 	require.NoError(t, err)
-	// Once the backend is killed below, lead's connection is permanently
-	// broken. Release's error path hijacks and closes it (the discard rule
-	// from Decision 1), which is what tells the pool to stop waiting on it;
-	// without this, pool.Close() in TestMain blocks forever on a connection
-	// that was checked out and never returned.
+	// Release discards the broken connection; otherwise pool.Close() blocks.
 	t.Cleanup(func() { lead.Release(context.Background()) }) //nolint:errcheck // best-effort cleanup
 
 	var pid int32
@@ -117,9 +108,7 @@ func TestReleaseDoesNotPoisonThePool(t *testing.T) {
 	require.Zero(t, advisoryLockCount(t, ctx, schedulerLockKey))
 }
 
-// TestLeadershipSurvivesPoolPressure proves the held connection is not
-// recycled under load. cfg.MaxConns is 60 (postgres_test.go); leadership
-// pins one, so this cycles the other 59 well past once each.
+// The held connection is not recycled while the rest of the pool cycles.
 func TestLeadershipSurvivesPoolPressure(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -156,9 +145,7 @@ func TestDoubleReleaseIsSafe(t *testing.T) {
 	require.NoError(t, lead.Release(ctx))
 }
 
-// TestLeadershipLapsesWhenTheHolderGoesSilent is the server half of the
-// silent-leader fix: a holder that runs nothing on its session for ttl loses
-// the role without doing anything, as a paused or partitioned process would.
+// A holder idle for ttl, as a paused process would be, loses the role.
 func TestLeadershipLapsesWhenTheHolderGoesSilent(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -183,8 +170,7 @@ func TestLeadershipLapsesWhenTheHolderGoesSilent(t *testing.T) {
 	require.Error(t, lead.Check(ctx), "the silent holder must find its session gone")
 }
 
-// TestACheckingHolderKeepsTheRole: Check runs a statement on the session, so
-// a holder that checks well within ttl is never idle long enough to lose it.
+// A holder that checks well within ttl keeps the role.
 func TestACheckingHolderKeepsTheRole(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -202,8 +188,7 @@ func TestACheckingHolderKeepsTheRole(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotLeader)
 }
 
-// TestLeadershipSetsAndReleaseResetsTheIdleTimeout: the timeout is on the
-// leader's session only, and never reaches the pool.
+// The timeout never reaches the pool.
 func TestLeadershipSetsAndReleaseResetsTheIdleTimeout(t *testing.T) {
 	ctx := ctxT(t)
 	newStore(t) // truncates

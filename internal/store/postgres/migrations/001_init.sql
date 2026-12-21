@@ -22,7 +22,7 @@ create table jobs (
 
 -- dedup: duplicate Enqueue returns the existing row
 create unique index jobs_idem_uidx    on jobs (queue, idempotency_key) where idempotency_key is not null;
--- lease: hot set only; queue leading so `queue = any($1)` is an index scan per queue
+-- lease: hot set only; queue leading so the unnest + LATERAL lease query does one index scan per queue
 create index        jobs_lease_idx    on jobs (queue, priority desc, run_at) where state = 'available';
 -- promoter: scheduled -> available when due
 create index        jobs_promote_idx  on jobs (run_at) where state = 'scheduled';

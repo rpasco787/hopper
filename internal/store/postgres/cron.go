@@ -1,9 +1,7 @@
 package postgres
 
-// cron_schedules has no index of its own beyond its primary key. The table
-// holds tens of rows; a sequential scan every few seconds is cheaper than the
-// write amplification an index would add to every UpsertSchedule and
-// AdvanceSchedule. Revisit this once the table holds thousands of schedules.
+// cron_schedules deliberately has only its primary key: at tens of rows a
+// seq scan is cheaper than index writes. Revisit at thousands of schedules.
 
 import (
 	"context"
@@ -16,15 +14,11 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// cronColumns is the cron_schedules equivalent of jobColumns: the one place
-// the column list is spelled out.
 const cronColumns = `name, queue, payload, cron_expr, timezone, enabled,
 	priority, max_attempts, next_run_at, last_enqueued_at, created_at, updated_at`
 
 // UpsertSchedule inserts or updates one schedule and returns the stored row.
-// The next_run_at CASE is what makes this safe without a read-modify-write: a
-// redeploy that leaves cron_expr and timezone unchanged keeps the pending
-// tick, and a redeploy that changes either adopts spec.NextRunAt.
+// The pending tick is kept unless cron_expr or timezone changed.
 func (s *Store) UpsertSchedule(ctx context.Context, spec store.CronScheduleSpec) (store.CronSchedule, error) {
 	payload := spec.Payload
 	if len(payload) == 0 {
@@ -68,18 +62,15 @@ func (s *Store) UpsertSchedule(ctx context.Context, spec store.CronScheduleSpec)
 	return cs, nil
 }
 
-// dueRow embeds store.CronSchedule so pgx.RowToStructByName can scan the
-// schedule columns and db_now in one pass; pgx v5 walks anonymous struct
-// fields when matching column names.
+// dueRow embeds store.CronSchedule so RowToStructByName scans it and db_now together.
 type dueRow struct {
 	store.CronSchedule
 	DBNow time.Time `db:"db_now"`
 }
 
 // DueSchedules returns up to limit enabled, due schedules soonest first,
-// together with the database clock that judged them (docs/semantics.md §13).
-// This is a plain read: exclusion between replicas comes from leadership, not
-// from row locks, so it needs no FOR UPDATE.
+// and the database clock that judged them (docs/semantics.md §13). No FOR
+// UPDATE: leadership, not row locks, excludes other replicas.
 func (s *Store) DueSchedules(ctx context.Context, limit int) ([]store.CronSchedule, time.Time, error) {
 	rows, err := s.pool.Query(ctx, `
 		select `+cronColumns+`, now() as db_now
@@ -107,9 +98,8 @@ func (s *Store) DueSchedules(ctx context.Context, limit int) ([]store.CronSchedu
 	return out, dbNow, nil
 }
 
-// AdvanceSchedule moves a schedule's pending tick from to to, guarded on the
-// stored next_run_at still equalling from. A zero-row match is a normal
-// failover outcome (docs/plans decision 3), not an error.
+// AdvanceSchedule moves a schedule's tick from from to to if next_run_at still
+// equals from. false (no match) is a normal failover outcome, not an error.
 func (s *Store) AdvanceSchedule(ctx context.Context, name string, from, to time.Time) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		update cron_schedules
@@ -135,10 +125,8 @@ func (s *Store) ListSchedules(ctx context.Context) ([]store.CronSchedule, error)
 	return got, nil
 }
 
-// Now returns the database's current time (docs/plans decision 6): the one
-// clock reconciliation computes a newly-inserted schedule's first tick from,
-// so a broker whose clock is skewed cannot write a tick the database would
-// not have chosen.
+// Now returns the database's current time, the clock new schedules' first
+// ticks are computed from, so a skewed broker clock can't pick them.
 func (s *Store) Now(ctx context.Context) (time.Time, error) {
 	var now time.Time
 	if err := s.pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
@@ -148,9 +136,8 @@ func (s *Store) Now(ctx context.Context) (time.Time, error) {
 }
 
 // DeleteSchedulesExcept deletes every schedule whose name is not in keep and
-// returns how many it removed. An empty keep is rejected: the difference
-// between "the file lists nothing" and "no file was loaded" is one a caller
-// must state, not one this method should guess at.
+// returns how many it removed. An empty keep is rejected so a missing file
+// can't wipe every schedule.
 func (s *Store) DeleteSchedulesExcept(ctx context.Context, keep []string) (int, error) {
 	if len(keep) == 0 {
 		return 0, errors.New("store: delete schedules except: keep is required")

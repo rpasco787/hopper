@@ -18,17 +18,11 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// One Postgres container serves every test in this package: startup costs
-// seconds, truncating between tests costs milliseconds.
-//
-// The consequence is that tests in this package must NOT call t.Parallel().
-// They share one database and newStore truncates it, so a parallel test would
-// delete another test's rows out from under it. If a future test really needs
-// isolation, give it its own schema rather than its own container.
+// One Postgres container serves every test in this package. Tests must NOT
+// call t.Parallel(): newStore truncates the shared database.
 var pool *pgxpool.Pool
 
-// dsn is the connection string for the shared container, kept so that a test
-// can open a second pool against a different database on the same server.
+// dsn lets a test open a pool on another database on the same server.
 var dsn string
 
 func TestMain(m *testing.M) {
@@ -44,8 +38,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("start postgres: %v", err)
 	}
 
-	// code is set by the deferred func so that every cleanup below still runs
-	// if m.Run panics or a helper calls log.Fatal.
+	// Exit happens in the deferred func so cleanup runs on every early return.
 	code := 1
 	defer func() {
 		if pool != nil {
@@ -68,9 +61,8 @@ func TestMain(m *testing.M) {
 		log.Printf("parse config: %v", err)
 		return
 	}
-	// The lease concurrency test runs 50 goroutines at once. With pgx's small
-	// default the goroutines would queue on the pool and the test would prove
-	// nothing about Postgres row locking, so give each one its own connection.
+	// The lease concurrency test runs 50 goroutines; each needs its own
+	// connection or they queue on the pool instead of on Postgres row locks.
 	cfg.MaxConns = 60
 
 	pool, err = pgxpool.NewWithConfig(ctx, cfg)
@@ -95,8 +87,7 @@ func newStore(t *testing.T) *Store {
 	return New(pool)
 }
 
-// ctxT returns a context that is cancelled when the test ends, so a hung query
-// fails the test instead of blocking the package.
+// ctxT returns a 30s context so a hung query fails the test, not the package.
 func ctxT(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -104,9 +95,7 @@ func ctxT(t *testing.T) context.Context {
 	return ctx
 }
 
-// readJob fetches a row directly by id. Tests are the one place raw SQL
-// against jobs is acceptable outside the store itself: there is no read API
-// on Store yet, and assertions need to see every column.
+// readJob fetches every column of a row directly by id.
 func readJob(t *testing.T, id uuid.UUID) store.Job {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -120,8 +109,7 @@ func readJob(t *testing.T, id uuid.UUID) store.Job {
 func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := ctxT(t)
 
-	// TestMain already migrated. A second run must be a no-op, not an error,
-	// because every process calls Migrate on startup.
+	// TestMain already migrated; every process calls Migrate on startup.
 	require.NoError(t, Migrate(ctx, pool))
 
 	var n int
@@ -135,8 +123,7 @@ func TestMigrateCreatedJobsTable(t *testing.T) {
 	s := newStore(t)
 	require.NotNil(t, s)
 
-	// The partial indexes are load-bearing for Lease, the promoter and the
-	// reaper, so assert they exist rather than just the table.
+	// The partial indexes are load-bearing, so assert them, not just the table.
 	rows, err := pool.Query(ctx,
 		`select indexname from pg_indexes where tablename = 'jobs' order by indexname`)
 	require.NoError(t, err)
@@ -161,13 +148,8 @@ func TestMigrateCreatedJobsTable(t *testing.T) {
 	}, got)
 }
 
-// TestMigrateIsSafeUnderConcurrentStartup pins the claim in Migrate's doc
-// comment: a whole worker fleet can boot at once and every process can call
-// Migrate without one of them dying on a duplicate key or an "already exists"
-// error. Without the advisory lock this test fails.
-//
-// It needs a database nobody has migrated yet, so it creates one rather than
-// using the shared one TestMain already migrated.
+// TestMigrateIsSafeUnderConcurrentStartup proves concurrent Migrate calls on a
+// fresh database all succeed (fails without the advisory lock).
 func TestMigrateIsSafeUnderConcurrentStartup(t *testing.T) {
 	ctx := ctxT(t)
 

@@ -13,12 +13,9 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// TestKilledWorkersLoseNothing kills random workers with SIGKILL throughout a
-// run and starts each again two seconds later. At-least-once allows a job to
-// run again, but only as attempt accounting explains: every job completes,
-// every lease starts at most one handler, and every repeated start is a
-// handler whose process was killed before it was confirmed, and before the
-// job started again.
+// TestKilledWorkersLoseNothing SIGKILLs random workers throughout a run,
+// restarting each after 2s. Every job completes, every lease starts at most
+// one handler, and every repeated start is a handler killed before confirming.
 func TestKilledWorkersLoseNothing(t *testing.T) {
 	jobs := intSetting(t, "HOPPER_CHAOS_JOBS", 10000)
 	ms := intSetting(t, "HOPPER_CHAOS_JOB_MS", 100)
@@ -36,9 +33,8 @@ func TestKilledWorkersLoseNothing(t *testing.T) {
 	run := s.enqueue("kill", jobs, ms)
 	s.waitCompleted(run, jobs/20, 2*time.Minute)
 
-	// A random worker every 5–10s while a tenth of the run is still to do,
-	// so every kill lands in a busy fleet, and none so late that the run
-	// ends before its lost leases expire.
+	// A random worker every 5–10s until a tenth of the run is left, so kills
+	// land in a busy fleet and lost leases expire before the run ends.
 	kills := 0
 	deadline := time.Now().Add(15 * time.Minute)
 	for {
@@ -81,10 +77,8 @@ func TestKilledWorkersLoseNothing(t *testing.T) {
 	require.GreaterOrEqual(t, len(rep.Repeats), interrupted)
 	for _, r := range rep.Repeats {
 		require.Equal(t, accounting.CauseKilled, r.Cause, "job %s lease %s ran again for a reason other than a kill", r.ID, r.LeaseID)
-		// Accounting places the kill after the process's last line. A killed
-		// delivery's job can also be leased again only once its 30s lease has
-		// expired, which bounds the gap from below even for a process that was
-		// quiet before it was killed.
+		// A killed lease is retaken only after its 30s expiry, which bounds
+		// the gap from below even for a process that was quiet.
 		require.GreaterOrEqual(t, r.NextStartedAt.Sub(r.StartedAt), 25*time.Second,
 			"job %s ran again %s after lease %s started; a killed lease is taken back only when it expires",
 			r.ID, r.NextStartedAt.Sub(r.StartedAt), r.LeaseID)

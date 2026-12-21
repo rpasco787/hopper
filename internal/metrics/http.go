@@ -8,9 +8,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// NewHTTPServer serves g on GET /metrics and nothing else. The caller owns the
-// listener and calls Shutdown; the endpoint is plaintext and unauthenticated,
-// exposing queue names and counts but never payloads (docs/semantics.md §14).
+// NewHTTPServer serves g on GET /metrics only, unauthenticated: it exposes
+// queue names and counts, never payloads. The caller owns the listener.
 func NewHTTPServer(g prometheus.Gatherer) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(g, promhttp.HandlerOpts{}))

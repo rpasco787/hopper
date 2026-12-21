@@ -18,21 +18,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports of worker/window_test.go. These pin the outage window docs/semantics.md §11.3
- * documents: how long a delivery survives its broker answering UNAVAILABLE. The rule is the
- * local deadline: the send time of the last successful ownership check or renewal, plus the
- * grant, less the safety margin. A failed call never moves it. With a 3s grant, renewals are 1s
- * apart and the deadline is 2.7s after the last success.
+ * Ports of worker/window_test.go: the UNAVAILABLE outage window of docs/semantics.md §11.3. With
+ * a 3s grant, renewals are 1s apart and the deadline is 2.7s after the last successful call's
+ * send; a failed call never moves it.
  */
 class WindowTest {
     private static final Duration BARRIER = Harness.BARRIER;
     private static final Duration GRANT = Duration.ofSeconds(3);
 
     /**
-     * Answers the first Heartbeat, the ownership check, and fails the second, the first renewal,
-     * with UNAVAILABLE after taking slow to do so; on the manual clock the hook jumps the clock by
-     * slow, which runs no timer. Every later Heartbeat succeeds at once. The returned value holds
-     * the manual instant the check was answered.
+     * Answers the check, fails the first renewal with UNAVAILABLE after jumping the clock by slow
+     * (running no timer), and answers the rest at once. Returns the instant the check was answered.
      */
     static AtomicLong failRenewal(FakeBroker fake, ManualTimeSource time, Duration slow) {
         var calls = new AtomicInteger();
@@ -50,10 +46,7 @@ class WindowTest {
         return checked;
     }
 
-    /**
-     * A renewal that fails at once costs one interval: the next one, a second later, is still
-     * well before the deadline and keeps the lease.
-     */
+    /** A renewal that fails at once costs one interval; the next one still keeps the lease. */
     @Test
     void aFastFailedRenewalCostsOneInterval() throws Exception {
         var time = new ManualTimeSource(1_000_000_000L);
@@ -79,9 +72,8 @@ class WindowTest {
     }
 
     /**
-     * Renewals are an interval apart counted from when the previous one returned, so a failure
-     * that takes 0.9s to arrive pushes the next renewal to 2.9s, past the 2.7s deadline. The
-     * failure lasted less than a third of the grant, and the lease is lost anyway.
+     * The interval counts from when the previous renewal returned, so a failure taking 0.9s
+     * pushes the next renewal to 2.9s, past the 2.7s deadline: the lease is lost.
      */
     @Test
     void aSlowFailedRenewalCanSpendTheLease() throws Exception {
@@ -112,15 +104,9 @@ class WindowTest {
     }
 
     /**
-     * Runs one delivery with a 3s grant whose first Heartbeat succeeds, whose later Heartbeats
-     * fail with UNAVAILABLE, and whose handler returns 1.5s in, after the first of them failed.
-     * Acks fail with UNAVAILABLE until ackOutage after that first Heartbeat. Returns the
-     * worker's log messages, how many Acks succeeded, and when the first Heartbeat was answered.
-     *
-     * <p>Ported as Go has it: with checkEveryDelivery(true), so the first Heartbeat the hook
-     * answers is the ownership check and the failures that follow are renewals, which pins the
-     * check path. On the system clock with Go's tolerances (the outage is wall time in a hook,
-     * and the worker retries through backoff timers).
+     * One delivery, 3s grant: the check succeeds, every renewal fails UNAVAILABLE, the handler
+     * returns at 1.5s, and Acks fail until ackOutage after the check. With checkEveryDelivery(true)
+     * as in Go, and on the system clock since the worker retries through backoff timers.
      */
     private record Outcome(List<String> msgs, int acked, long checkedNanos) {}
 
@@ -157,10 +143,8 @@ class WindowTest {
     }
 
     /**
-     * The Ack has only what is left of the lease, and a failed renewal left the deadline where
-     * the first Heartbeat put it: 2.7s after it, 1.2s after the handler returned, not two thirds
-     * of the grant. Acks keep failing until 2.9s, so the delivery is given up, though the handler
-     * returned only 1.4s before the outage ended.
+     * The Ack gets only what is left of the lease: the deadline stays 2.7s after the check, so
+     * with Acks failing until 2.9s the delivery is given up.
      */
     @Test
     void aConfirmationHasOnlyWhatIsLeftOfTheLease() throws Exception {

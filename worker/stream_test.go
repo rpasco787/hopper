@@ -17,9 +17,7 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// spy is a delivery runner the test drives. Task 3 wires dispatch and capacity;
-// what a delivery actually does with its token arrives in Tasks 4 and 5, so
-// until then the test says how long a delivery lasts.
+// spy is a delivery runner whose duration the test controls.
 type spy struct {
 	deliveries chan *delivery
 	hold       *gate // nil runs to completion immediately
@@ -27,8 +25,8 @@ type spy struct {
 	dispatched atomic.Int64
 }
 
-// newSpy registers its own cleanup first, so a test that fails while a
-// delivery is held still releases it and joins the goroutine.
+// newSpy registers cleanup first, so a failing test still releases held
+// deliveries.
 func newSpy(t *testing.T, block bool) *spy {
 	t.Helper()
 	sp := &spy{deliveries: make(chan *delivery, 64)}
@@ -58,8 +56,7 @@ func (sp *spy) run(_ *lifecycle, _ *work, _ hopperv1.HopperServiceClient, d *del
 	if sp.hold == nil {
 		return
 	}
-	// Deliberately uncooperative: this delivery ends when the test says so,
-	// not when the SDK asks. That is what makes abandonment observable.
+	// Ignores the SDK on purpose, so abandonment is observable.
 	<-sp.hold.ch
 }
 
@@ -156,15 +153,12 @@ func TestMalformedDeliveryReturnsItsTokenAndKeepsTheStream(t *testing.T) {
 	broken.State = hopperv1.JobState_JOB_STATE_AVAILABLE
 	require.NoError(t, s.deliver(ctx, broken))
 
-	// The token comes back, which is only observable because the writer
-	// re-advertises it. Nothing was executed and nothing was mutated: the
-	// identifiers in a malformed message are not trustworthy enough to nack.
+	// The token comes back (seen as re-advertised credit); nothing is nacked.
 	require.NoError(t, s.awaitCredit(ctx, 1))
 	require.Zero(t, sp.count())
 	require.Empty(t, f.ackRequests())
 	require.Empty(t, f.nackRequests())
 
-	// The stream survives, so a good delivery still runs.
 	good := newFixture("q")
 	require.NoError(t, s.deliver(ctx, good.proto()))
 	require.Equal(t, good.ID, sp.await(t, ctx).job.ID)
@@ -219,17 +213,13 @@ func TestOverDeliveryEndsTheStreamAndReconnects(t *testing.T) {
 	r := runWorker(t, w)
 	s := f.awaitStream(t, ctx)
 
-	// Spend the only credit on a delivery that holds its token, then send one
-	// more anyway. A real broker never does this; if one did, manufacturing a
-	// token to run the extra job would breach the limit the caller configured.
+	// Spend the only credit on a held delivery, then send one more anyway.
 	require.NoError(t, s.deliver(ctx, newFixture("q").proto()))
 	sp.await(t, ctx)
 	require.NoError(t, s.send(newFixture("q").proto()))
 
-	// Wait for the worker to end the stream before releasing the held
-	// delivery. Releasing first would return its token, the writer would
-	// advertise fresh credit, and the excess job would become a legitimate
-	// delivery — the test would then prove nothing and hang.
+	// Wait for the stream to end before releasing: releasing first would
+	// advertise fresh credit and make the excess job legitimate.
 	require.NoError(t, s.awaitEnd(ctx))
 	s2 := f.awaitStream(t, ctx)
 	require.Equal(t, uint32(0), s2.sub.GetCredit(),
@@ -370,9 +360,8 @@ func TestForcedShutdownUsesOneBudgetForTransportAndDeliveries(t *testing.T) {
 	f := startFake(t)
 	sp := newSpy(t, true)
 
-	// A broker that never answers the half-close, combined with a delivery
-	// that never finishes. Two sequential budgets would take twice as long,
-	// which is how a container gets killed mid-handler.
+	// A broker that ignores the half-close plus a delivery that never
+	// finishes must share one budget, not take two in sequence.
 	f.set(func() {
 		f.onLease = func(ctx context.Context, s *fakeStream) error {
 			<-ctx.Done()
@@ -425,10 +414,8 @@ func TestSpendRefusesCreditItDoesNotHave(t *testing.T) {
 	require.False(t, ok, "a delivery past the credit is a protocol violation, not a token")
 }
 
-// TestCreditIsMatchedToDeliveriesOldestFirst: across partial credit, each
-// delivery is matched to the oldest unit not yet matched
-// (docs/design/credit-anchored-freshness.md). A unit reserved but never sent
-// carries no instant.
+// TestCreditIsMatchedToDeliveriesOldestFirst: each delivery is matched to the
+// oldest unmatched credit unit; an unsent unit carries no instant.
 func TestCreditIsMatchedToDeliveriesOldestFirst(t *testing.T) {
 	s := &session{pool: newCapacity(4, quietLogger()), log: quietLogger()}
 	t0 := time.Now()
@@ -446,8 +433,7 @@ func TestCreditIsMatchedToDeliveriesOldestFirst(t *testing.T) {
 	require.False(t, ok, "a delivery past the credit is still refused")
 }
 
-// TestReconcileForgetsTheSendInstants: credit a stream will never spend takes
-// its instants with it.
+// TestReconcileForgetsTheSendInstants: reconciled credit drops its instants.
 func TestReconcileForgetsTheSendInstants(t *testing.T) {
 	s := &session{pool: newCapacity(2, quietLogger()), log: quietLogger()}
 	require.Equal(t, 2, s.pool.takeAll())
@@ -457,10 +443,8 @@ func TestReconcileForgetsTheSendInstants(t *testing.T) {
 	require.False(t, ok, "nothing is left to match after reconcile")
 }
 
-// TestAReconnectResetsTheCreditAccounting: each stream matches deliveries
-// only to its own credit. Credit left unspent on a stream that ended is not
-// carried over, so the first delivery on the next stream is matched to that
-// stream's subscription, sent after the old one ended.
+// TestAReconnectResetsTheCreditAccounting: unspent credit is not carried to the
+// next stream; its first delivery matches the new subscription.
 func TestAReconnectResetsTheCreditAccounting(t *testing.T) {
 	ctx := waitCtx(t)
 	f := startFake(t)

@@ -25,15 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-/**
- * Ports of worker/confirm_test.go, all 14. Four pin the check path with checkEveryDelivery(true),
- * exactly as their Go Options do: aSuccessfulHandlerIsAcked, executionPinsHeartbeatsToTheDeliveredGrant,
- * anUnregisteredQueueIsNackedUnstarted and aDeliveryThatLosesToShutdownIsNackedUnstarted. Three
- * stay on the system clock with Go's tolerances, because they run a whole worker through
- * confirmation retries with backoff: transientConfirmationRetriesKeepTheSameIdentifiers,
- * forcedShutdownEndsConfirmationBackoff and confirmationStopsAtTheLocalLeaseDeadline. The two
- * that time a forced shutdown run on the manual clock.
- */
+/** Ports of worker/confirm_test.go. checkEveryDelivery(true) matches the Go tests' Options. */
 class ConfirmTest {
     private static final Duration BARRIER = Harness.BARRIER;
 
@@ -140,9 +132,8 @@ class ConfirmTest {
             var attempts = new AtomicInteger();
             fake.onAck((req, ctx) -> {
                 if (attempts.incrementAndGet() < 3) {
-                    // The write may well have committed before the response was lost; that is
-                    // exactly why the retry must present the same token rather than giving up
-                    // or re-running the handler.
+                    // The write may have committed before the response was lost, so the retry
+                    // must reuse the same token, not give up or re-run the handler.
                     throw Status.UNAVAILABLE.withDescription("broker is shutting down").asException();
                 }
             });
@@ -216,9 +207,8 @@ class ConfirmTest {
     }
 
     /**
-     * The regression this guards: when the handler finishes, the SDK cancels the heartbeat RPC in
-     * flight. That produces a CANCELLED status which looks exactly like a rejection, and treating
-     * it as one would suppress the Ack for a job that really did succeed.
+     * Finishing the handler cancels the in-flight heartbeat; that CANCELLED must not be read as a
+     * rejection that suppresses the Ack.
      */
     @Test
     void aHeartbeatCancelledByNormalCompletionStillAcks() throws Exception {
@@ -287,8 +277,7 @@ class ConfirmTest {
     @Test
     void aDeliveryThatLosesToShutdownIsNackedUnstarted() throws Exception {
         try (var fake = FakeBroker.start(); var g = new Gate()) {
-            // Hold acquisition until drain has begun, so the delivery is valid and owned but
-            // arrives on the wrong side of the shutdown transition.
+            // Hold acquisition until drain has begun, so the owned delivery lands after shutdown starts.
             var acquiring = new CountDownLatch(1);
             fake.onHeartbeat((req, ctx) -> {
                 acquiring.countDown();
@@ -344,7 +333,6 @@ class ConfirmTest {
                 assertTrue(failed.getMessage().contains("1 awaiting confirmation"),
                         "a pending confirmation is counted apart from a running handler: " + failed.getMessage());
             }
-            // And nothing keeps retrying behind the worker's back.
             int before = fake.started("Ack");
             Thread.sleep(150);
             assertEquals(before, fake.started("Ack"), "the SDK stops when it says it has stopped");
@@ -388,8 +376,6 @@ class ConfirmTest {
             var w = Harness.builder(fake.channel()).timeSource(time).concurrency(1).shutdownTimeout(budget)
                     .handle("q", ctx -> {
                         started.countDown();
-                        // Deliberately ignores cancellation, as a handler doing blocking work
-                        // with no interruption support would.
                         while (true) {
                             try {
                                 release.await();
@@ -410,9 +396,7 @@ class ConfirmTest {
                 var failed = assertInstanceOf(WorkerFailedException.class, run.await());
                 assertTrue(failed.getMessage().contains("1 running handlers"), failed.getMessage());
 
-                // Only now does the handler finish. Its job was already counted as abandoned and
-                // its lease is expiring; writing now would be writing after the worker reported
-                // it had stopped.
+                // The job was already abandoned; confirming now would write after the worker stopped.
                 release.countDown();
                 Thread.sleep(200);
                 assertEquals(List.of(), fake.ackRequests());
@@ -428,9 +412,7 @@ class ConfirmTest {
             fake.onAck((req, ctx) -> {
                 throw Status.UNAVAILABLE.withDescription("broker is shutting down").asException();
             });
-            // A short grant means the local deadline arrives long before the shutdown budget
-            // would. Retrying past it would only ask the broker about a token the reaper is
-            // already free to take.
+            // A short grant: the lease deadline comes long before the shutdown budget.
             var w = Harness.builder(fake.channel()).concurrency(1).shutdownTimeout(Duration.ofSeconds(10))
                     .handle("q", ctx -> {}).build();
             try (var run = Harness.runWorker(w)) {

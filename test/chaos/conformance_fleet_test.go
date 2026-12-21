@@ -11,10 +11,8 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// TestConformanceMixedFleet: two Java workers and two Go workers on the same
-// queues (D20). Both SDKs lease from the same brokers, write to the same rows
-// and are judged together, so a contract one reads differently from the other
-// shows here. It runs only in the pass that names a worker image.
+// TestConformanceMixedFleet: two named-image workers beside two Go workers on
+// the same queues, judged together. Runs only when a worker image is named.
 func TestConformanceMixedFleet(t *testing.T) {
 	if workerImage == "" {
 		t.Skip("the mixed fleet runs in the pass with HOPPER_CONFORMANCE_WORKER set, Go beside that image")

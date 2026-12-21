@@ -66,7 +66,7 @@ class MainTest(unittest.TestCase):
             self.assertIn('helps', out.getvalue())
 
     def test_where_keeps_only_matching_rows(self):
-        # H2's async reference shares the control's variant name; only sync_commit tells them apart.
+        # The async reference shares the control's variant name; only sync_commit tells them apart.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'r.csv'
             write(p, rows('nobatch', 1, [100, 101, 102]) + rows('nobatch', 1, [500, 501, 502], sync_commit='off') +

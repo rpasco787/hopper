@@ -7,9 +7,7 @@ package io.github.rpasco787.hopper.proto.v1;
 
 /**
  * <pre>
- * Job is a row of the jobs table on the wire. Nullable columns are `optional`
- * scalars or message fields, both of which are pointers in Go, so a NULL in
- * Postgres and an absent field on the wire are the same thing.
+ * Job is a jobs row. An absent field on the wire is NULL in Postgres.
  * </pre>
  *
  * Protobuf type {@code hopper.v1.Job}
@@ -145,9 +143,8 @@ private static final long serialVersionUID = 0L;
   private com.google.protobuf.ByteString payload_ = com.google.protobuf.ByteString.EMPTY;
   /**
    * <pre>
-   * payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-   * imposes additional Unicode/numeric constraints. Empty payload stores {}.
-   * Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+   * payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+   * jsonb rejects (some Unicode/numerics) are Internal.
    * </pre>
    *
    * <code>bytes payload = 3 [json_name = "payload"];</code>
@@ -180,8 +177,7 @@ private static final long serialVersionUID = 0L;
   private int priority_ = 0;
   /**
    * <pre>
-   * priority is int32 on the wire and smallint in Postgres; protobuf has no
-   * 16-bit integer. The broker range-checks it.
+   * priority is a smallint in Postgres; the broker range-checks it.
    * </pre>
    *
    * <code>int32 priority = 5 [json_name = "priority"];</code>
@@ -940,9 +936,7 @@ private static final long serialVersionUID = 0L;
   }
   /**
    * <pre>
-   * Job is a row of the jobs table on the wire. Nullable columns are `optional`
-   * scalars or message fields, both of which are pointers in Go, so a NULL in
-   * Postgres and an absent field on the wire are the same thing.
+   * Job is a jobs row. An absent field on the wire is NULL in Postgres.
    * </pre>
    *
    * Protobuf type {@code hopper.v1.Job}
@@ -1500,9 +1494,8 @@ private static final long serialVersionUID = 0L;
     private com.google.protobuf.ByteString payload_ = com.google.protobuf.ByteString.EMPTY;
     /**
      * <pre>
-     * payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-     * imposes additional Unicode/numeric constraints. Empty payload stores {}.
-     * Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+     * payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+     * jsonb rejects (some Unicode/numerics) are Internal.
      * </pre>
      *
      * <code>bytes payload = 3 [json_name = "payload"];</code>
@@ -1514,9 +1507,8 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-     * imposes additional Unicode/numeric constraints. Empty payload stores {}.
-     * Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+     * payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+     * jsonb rejects (some Unicode/numerics) are Internal.
      * </pre>
      *
      * <code>bytes payload = 3 [json_name = "payload"];</code>
@@ -1532,9 +1524,8 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * payload is opaque JSON. The broker checks JSON syntax; PostgreSQL jsonb
-     * imposes additional Unicode/numeric constraints. Empty payload stores {}.
-     * Syntax failures are InvalidArgument; store rejections are sanitized Internal.
+     * payload is JSON; empty stores {}. Bad syntax is InvalidArgument; values
+     * jsonb rejects (some Unicode/numerics) are Internal.
      * </pre>
      *
      * <code>bytes payload = 3 [json_name = "payload"];</code>
@@ -1602,8 +1593,7 @@ private static final long serialVersionUID = 0L;
     private int priority_ ;
     /**
      * <pre>
-     * priority is int32 on the wire and smallint in Postgres; protobuf has no
-     * 16-bit integer. The broker range-checks it.
+     * priority is a smallint in Postgres; the broker range-checks it.
      * </pre>
      *
      * <code>int32 priority = 5 [json_name = "priority"];</code>
@@ -1615,8 +1605,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * priority is int32 on the wire and smallint in Postgres; protobuf has no
-     * 16-bit integer. The broker range-checks it.
+     * priority is a smallint in Postgres; the broker range-checks it.
      * </pre>
      *
      * <code>int32 priority = 5 [json_name = "priority"];</code>
@@ -1632,8 +1621,7 @@ private static final long serialVersionUID = 0L;
     }
     /**
      * <pre>
-     * priority is int32 on the wire and smallint in Postgres; protobuf has no
-     * 16-bit integer. The broker range-checks it.
+     * priority is a smallint in Postgres; the broker range-checks it.
      * </pre>
      *
      * <code>int32 priority = 5 [json_name = "priority"];</code>

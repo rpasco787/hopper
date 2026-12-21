@@ -7,9 +7,8 @@ package io.github.rpasco787.hopper.proto.v1;
 
 /**
  * <pre>
- * JobState mirrors store.State (docs/semantics.md §2). UNSPECIFIED is never
- * stored; it is proto3's zero value and reaching the broker with it is a
- * client bug, which the broker reports as InvalidArgument rather than guessing.
+ * JobState mirrors store.State. UNSPECIFIED is never stored; the broker
+ * rejects it as InvalidArgument.
  * </pre>
  *
  * Protobuf enum {@code hopper.v1.JobState}

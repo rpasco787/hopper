@@ -29,9 +29,8 @@ func stateOf(t *testing.T, ctx context.Context, s *Store, id uuid.UUID) store.St
 	return j.State
 }
 
-// TestAckManyAppliesHeldLeasesAndMarksTheRest: a held lease completes. Every
-// other row of the docs/semantics.md §5 table comes back ErrNotApplied, for
-// the one-row Ack to classify, and is left exactly as it was.
+// TestAckManyAppliesHeldLeasesAndMarksTheRest: a held lease completes; every
+// other §5 case gets ErrNotApplied and is left untouched.
 func TestAckManyAppliesHeldLeasesAndMarksTheRest(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -74,9 +73,8 @@ func TestAckManyGivesRepeatsTheSameAnswer(t *testing.T) {
 	require.ErrorIs(t, errs[2], store.ErrNotApplied, "the same job under another token is not ours")
 }
 
-// TestAckManyNeverWaitsForALockedRow: the batch skips a row another
-// transaction holds and returns at once, with the free row committed, while
-// the lock is still held. Waiting would run into the 2 s deadline.
+// TestAckManyNeverWaitsForALockedRow: the batch skips a row locked elsewhere
+// and commits the free one without waiting (waiting would hit the 2 s deadline).
 func TestAckManyNeverWaitsForALockedRow(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
@@ -163,10 +161,8 @@ func TestExtendLeaseManyMovesEachLeaseByItsOwnDuration(t *testing.T) {
 	require.InDelta(t, time.Hour.Seconds(), remaining(long.ID).Seconds(), 5)
 }
 
-// TestOverlappingBatchesNeverDeadlock: two batches over the same rows in
-// opposite orders, over and over. A batch that waited for row locks in join
-// order could deadlock here. One that skips locked rows can only answer
-// ErrNotApplied for a row the other batch holds.
+// TestOverlappingBatchesNeverDeadlock: repeated batches over the same rows in
+// opposite orders; with SKIP LOCKED the worst outcome is ErrNotApplied.
 func TestOverlappingBatchesNeverDeadlock(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)

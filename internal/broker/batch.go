@@ -8,19 +8,11 @@ import (
 	"time"
 )
 
-// batchTimeout caps one batch's statement, for callers with no deadline of
-// their own, so a hung database cannot hold a flight forever. Within it, a
-// statement runs while any of its callers still waits for it, and is
-// cancelled when the last one leaves (docs/design/confirmation-batching.md).
+// batchTimeout caps one batch's statement.
 const batchTimeout = 10 * time.Second
 
-// batcher is group commit: concurrent calls share one statement and one
-// commit (docs/design/confirmation-batching.md).
-//
-// There is no timer. A call that finds fewer than flights batches running
-// starts one, which takes everything queued (at most max) and runs it; calls
-// that arrive meanwhile queue for the next. A lone call therefore waits for
-// nothing, and a busy broker batches as much as one round trip lets queue.
+// batcher is group commit (docs/design/confirmation-batching.md). No timer: a
+// call that finds fewer than flights batches running starts one.
 type batcher[T any] struct {
 	run     func(context.Context, []T) []error
 	max     int
@@ -46,10 +38,8 @@ func newBatcher[T any](max, flights int, run func(context.Context, []T) []error)
 	return &batcher[T]{run: run, max: max, flights: flights, timeout: batchTimeout, idle: idle}
 }
 
-// do queues item and waits for the statement that carries it. It returns
-// the item's own result, or ctx's error if the caller stops waiting first.
-// In that case the item may still be applied, which is safe because every
-// confirmation is idempotent under its lease token (docs/semantics.md §5).
+// do queues item and returns its result, or ctx's error if the caller leaves
+// first. The item may still be applied; confirmations are idempotent (docs/semantics.md §5).
 func (b *batcher[T]) do(ctx context.Context, item T) error {
 	w := &waiter[T]{ctx: ctx, item: item, done: make(chan struct{})}
 	b.mu.Lock()
@@ -73,9 +63,7 @@ func (b *batcher[T]) do(ctx context.Context, item T) error {
 	}
 }
 
-// wait returns once no flush is running, or with ctx's error if ctx ends
-// first. Server.Shutdown calls it after the gRPC server has stopped, so the
-// pool is never closed under a statement still running.
+// wait returns once no flush is running, or with ctx's error.
 func (b *batcher[T]) wait(ctx context.Context) error {
 	b.mu.Lock()
 	idle := b.idle
@@ -88,7 +76,6 @@ func (b *batcher[T]) wait(ctx context.Context) error {
 	}
 }
 
-// flush runs batches until it finds the queue empty.
 func (b *batcher[T]) flush() {
 	for {
 		batch := b.take()
@@ -103,11 +90,7 @@ func (b *batcher[T]) flush() {
 	}
 }
 
-// runBatch runs one statement for batch. Its context ends when the last
-// caller in the batch stops waiting, or at timeout. A statement nobody waits
-// for is cancelled, and one somebody waits for is never cut short by another
-// caller leaving. A deadline copied from the callers would not do: it
-// carries no cancellation.
+// runBatch's context ends when the last caller leaves, or at timeout.
 func (b *batcher[T]) runBatch(batch []*waiter[T]) []error {
 	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
 	defer cancel()
@@ -137,11 +120,8 @@ func (b *batcher[T]) runBatch(batch []*waiter[T]) []error {
 	return errs
 }
 
-// take removes up to max waiters that are still waiting. One whose caller
-// has gone is answered here and left out: nobody would hear its result, and
-// its client retries. Finding nothing, take gives up this flush's slot under
-// the same lock that do checks, so no call is ever queued with no flush to
-// take it.
+// take removes up to max waiters, dropping ones whose caller left. Finding
+// none, it gives up its slot under the lock do checks, so no call is stranded.
 func (b *batcher[T]) take() []*waiter[T] {
 	b.mu.Lock()
 	defer b.mu.Unlock()

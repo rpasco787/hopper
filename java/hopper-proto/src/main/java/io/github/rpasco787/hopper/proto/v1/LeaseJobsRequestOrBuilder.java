@@ -27,8 +27,7 @@ public interface LeaseJobsRequestOrBuilder extends
 
   /**
    * <pre>
-   * credit adds capacity as handlers finish. The worker sends it; the broker
-   * leases up to the running total and no more.
+   * credit adds capacity as handlers finish.
    * </pre>
    *
    * <code>uint32 credit = 2 [json_name = "credit"];</code>
@@ -37,8 +36,7 @@ public interface LeaseJobsRequestOrBuilder extends
   boolean hasCredit();
   /**
    * <pre>
-   * credit adds capacity as handlers finish. The worker sends it; the broker
-   * leases up to the running total and no more.
+   * credit adds capacity as handlers finish.
    * </pre>
    *
    * <code>uint32 credit = 2 [json_name = "credit"];</code>

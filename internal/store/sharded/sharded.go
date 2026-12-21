@@ -1,9 +1,6 @@
 // Package sharded splits hopper's jobs across several PostgreSQL databases
-// behind the one store.Store interface (docs/design/sharding.md).
-//
-// It holds no SQL. Every statement runs in one shard's own store, so the
-// per-database contract in docs/semantics.md holds on each shard unchanged.
-// This package decides only which shard a call goes to.
+// behind store.Store (docs/design/sharding.md). It holds no SQL; it only
+// decides which shard's store a call goes to.
 package sharded
 
 import (
@@ -32,10 +29,7 @@ type Shard interface {
 type Store struct {
 	shards []Shard
 	health *health
-	// Each kind of call keeps its own rotation. Sharing one let a broker's
-	// announcement after each enqueue, and its lease polls between them,
-	// advance the enqueue rotation in step, so with N shards and N calls per
-	// enqueue every unkeyed job landed on the same shard.
+	// Separate rotations: a shared one can land every unkeyed job on one shard.
 	enqueues, leases, announcements rotation
 	logger                          *slog.Logger
 }
@@ -63,8 +57,8 @@ func New(shards []Shard, logger *slog.Logger) (*Store, error) {
 func (s *Store) Shards() int                       { return len(s.shards) }
 func (s *Store) ShardOf(id uuid.UUID) (int, error) { return store.ShardOf(id, len(s.shards)) }
 
-// Listeners returns every shard's listener. Every broker listens on all of
-// them, so an announcement made on any one shard reaches every broker.
+// Listeners returns every shard's listener; brokers listen on all of them, so
+// an announcement on any shard reaches every broker.
 func (s *Store) Listeners() []store.Listener {
 	out := make([]store.Listener, len(s.shards))
 	for i, sh := range s.shards {
@@ -76,11 +70,9 @@ func (s *Store) Listeners() []store.Listener {
 // rotation hands out start shards in turn.
 type rotation struct{ next atomic.Uint64 }
 
-// start returns the next shard to start from, of n.
 func (r *rotation) start(n int) int { return int((r.next.Add(1) - 1) % uint64(n)) }
 
-// saw notes what a call to shard i says about that shard's health and
-// returns its error, naming the shard. errors.Is and errors.As see through it.
+// saw marks shard i down on ErrUnavailable and wraps err with the shard number.
 func (s *Store) saw(i int, err error) error {
 	if err == nil {
 		return nil
@@ -91,7 +83,6 @@ func (s *Store) saw(i int, err error) error {
 	return fmt.Errorf("sharded: shard %d: %w", i, err)
 }
 
-// owner is the shard that holds id.
 func (s *Store) owner(id uuid.UUID) (int, Shard, error) {
 	i, err := s.ShardOf(id)
 	if err != nil {
@@ -142,9 +133,8 @@ func (s *Store) GetJob(ctx context.Context, id uuid.UUID) (store.Job, error) {
 	return job, s.saw(i, err)
 }
 
-// Cron lives on shard 0: the schedules, the clock that judges them and the
-// leader lock (docs/semantics.md §13). Tick jobs are keyed, so Enqueue sends
-// each to its key's shard, and a re-fired tick deduplicates there.
+// Cron (schedules, their clock and the leader lock) lives on shard 0. Tick
+// jobs are keyed, so a re-fired tick dedups on its key's shard.
 
 func (s *Store) DueSchedules(ctx context.Context, limit int) ([]store.CronSchedule, time.Time, error) {
 	due, at, err := s.shards[0].DueSchedules(ctx, limit)
@@ -176,8 +166,7 @@ func (s *Store) DeleteSchedulesExcept(ctx context.Context, keep []string) (int, 
 	return n, s.saw(0, err)
 }
 
-// TryLeadership takes the leader lock on shard 0. It returns ErrNotLeader
-// unwrapped, so the scheduler's log lines read as they do unsharded.
+// TryLeadership takes the leader lock on shard 0; ErrNotLeader is returned unwrapped.
 func (s *Store) TryLeadership(ctx context.Context, ttl time.Duration) (store.Leadership, error) {
 	lead, err := s.shards[0].TryLeadership(ctx, ttl)
 	if errors.Is(err, store.ErrNotLeader) {

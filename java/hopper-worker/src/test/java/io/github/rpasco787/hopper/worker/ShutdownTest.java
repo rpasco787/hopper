@@ -32,8 +32,7 @@ class ShutdownTest {
             var renewed = new CountDownLatch(1);
             var beats = new AtomicInteger();
             fake.onHeartbeat((req, ctx) -> {
-                // Go's value. Since the start rule a fresh delivery takes no check, so the second
-                // beat is the second renewal (docs/plans §15 notes the same of window_test.go).
+                // A fresh delivery takes no check, so the second beat is the second renewal.
                 if (beats.incrementAndGet() >= 2) {
                     renewed.countDown();
                 }
@@ -185,8 +184,6 @@ class ShutdownTest {
             assertEquals(0, ran.get());
         }
     }
-
-    // --- Java-only ---
 
     /** Go: TestAnAlreadyCancelledContextDrainsBeforeNewLifecycleReturns. */
     @Test

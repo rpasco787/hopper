@@ -11,9 +11,8 @@ import (
 	"github.com/rpasco787/hopper/internal/store"
 )
 
-// ListJobs pages a queue. The page token is the last id of the previous page,
-// which is a cursor the client can hold across broker restarts precisely
-// because it is derived from the data and not from server state.
+// ListJobs pages a queue. The page token is the previous page's last id, so
+// it survives broker restarts.
 func (s *Service) ListJobs(ctx context.Context, req *hopperv1.ListJobsRequest) (*hopperv1.ListJobsResponse, error) {
 	if req.GetQueue() == "" {
 		return nil, status.Error(codes.InvalidArgument, "queue is required")
@@ -26,8 +25,7 @@ func (s *Service) ListJobs(ctx context.Context, req *hopperv1.ListJobsRequest) (
 	case limit == 0:
 		limit = DefaultListLimit
 	case limit > MaxListLimit:
-		// Clamp rather than reject: a caller asking for too much wants as much
-		// as it can have, and the next_page_token tells it there is more.
+		// Clamp rather than reject; next_page_token signals there is more.
 		limit = MaxListLimit
 	}
 
@@ -64,9 +62,7 @@ func (s *Service) ListJobs(ctx context.Context, req *hopperv1.ListJobsRequest) (
 	}
 
 	resp := &hopperv1.ListJobsResponse{Jobs: out}
-	// A short page is the end. A full page might be, but the client finds out
-	// by asking once more — which is cheaper than counting the whole table to
-	// answer it here.
+	// A full page may also be the last; the client finds out by asking again.
 	if len(jobs) == limit {
 		resp.NextPageToken = jobs[len(jobs)-1].ID.String()
 	}

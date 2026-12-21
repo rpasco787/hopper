@@ -54,10 +54,8 @@ func TestEnqueuePassesParamsThroughAndReturnsTheJob(t *testing.T) {
 	require.False(t, resp.GetDeduplicated())
 }
 
-// TestEnqueueReportsDeduplication is the wire half of docs/semantics.md §8 and
-// the hook Session 7's dedup counter reads. The store's `inserted` is inverted
-// here on purpose: the store reports what it did, the API reports what the
-// caller cares about.
+// TestEnqueueReportsDeduplication: a duplicate is reported as Deduplicated
+// (docs/semantics.md §8).
 func TestEnqueueReportsDeduplication(t *testing.T) {
 	t.Parallel()
 
@@ -114,9 +112,7 @@ func TestEnqueueStoreFailureIsInternalAndSaysNothingElse(t *testing.T) {
 	require.NotContains(t, err.Error(), "SQLSTATE")
 }
 
-// TestEnqueueBatchValidatesEverythingFirst is the promise in the proto comment:
-// a batch with one bad spec inserts nothing at all, rather than inserting the
-// good ones up to the bad one.
+// TestEnqueueBatchValidatesEverythingFirst: one bad spec inserts nothing.
 func TestEnqueueBatchValidatesEverythingFirst(t *testing.T) {
 	t.Parallel()
 
@@ -139,9 +135,7 @@ func TestEnqueueBatchValidatesEverythingFirst(t *testing.T) {
 	require.Zero(t, calls.Load(), "validation runs over the whole batch before any insert")
 }
 
-// TestEnqueueBatchValidatesTimestampsBeforeAnyInsert pins the last item of the
-// batch being the invalid one: a check that ran lazily, at conversion time in
-// the insert loop, would already have written the first two.
+// TestEnqueueBatchValidatesTimestampsBeforeAnyInsert puts the bad item last to catch lazy checks.
 func TestEnqueueBatchValidatesTimestampsBeforeAnyInsert(t *testing.T) {
 	t.Parallel()
 
@@ -165,9 +159,7 @@ func TestEnqueueBatchValidatesTimestampsBeforeAnyInsert(t *testing.T) {
 	require.Zero(t, calls.Load())
 }
 
-// TestEnqueueBatchPartialFailure is the honest half of the non-atomic contract:
-// once the store fails on item 2, items 0 and 1 are committed, item 3 is never
-// attempted, and the client sees only a sanitized Internal.
+// TestEnqueueBatchPartialFailure: a failure on item 2 leaves 0 and 1 written and returns a sanitized Internal.
 func TestEnqueueBatchPartialFailure(t *testing.T) {
 	t.Parallel()
 
@@ -190,9 +182,7 @@ func TestEnqueueBatchPartialFailure(t *testing.T) {
 	require.Equal(t, []string{"a", "b", "c"}, queues, "the earlier items were written and the later one never tried")
 }
 
-// TestEnqueueBatchStopsWhenTheCallerGoesAway uses a fake that honours its
-// context, as the real store does. A client deadline part way through must stop
-// the loop rather than keep inserting on behalf of a caller that has left.
+// TestEnqueueBatchStopsWhenTheCallerGoesAway: a client deadline stops the insert loop.
 func TestEnqueueBatchStopsWhenTheCallerGoesAway(t *testing.T) {
 	t.Parallel()
 
@@ -219,16 +209,13 @@ func TestEnqueueBatchStopsWhenTheCallerGoesAway(t *testing.T) {
 		"the third item must not be inserted after the caller's deadline")
 }
 
-// TestBatchResponseTooLarge: the response can exceed the transport ceiling
-// after every store call has already succeeded. The client gets
-// ResourceExhausted and must not read that as "nothing was written" — which is
-// why the wire docs promise no rollback.
+// TestBatchResponseTooLarge: ResourceExhausted can come after every store call
+// succeeded, so it does not mean nothing was written.
 func TestBatchResponseTooLarge(t *testing.T) {
 	t.Parallel()
 
 	var calls atomic.Int32
-	// A valid JSON string of ~1.3 MiB. Five of them exceed the 4 MiB ceiling,
-	// while every request spec stays a few bytes.
+	// ~1.3 MiB of JSON; five exceed the 4 MiB ceiling.
 	fat := []byte(`"` + strings.Repeat("x", 1300<<10) + `"`)
 	client, _ := newTestService(t, &fakeStore{
 		enqueueFn: func(_ context.Context, p store.EnqueueParams) (store.Job, bool, error) {
@@ -255,7 +242,6 @@ func TestEnqueueBatchReturnsResultsInRequestOrder(t *testing.T) {
 	client, _ := newTestService(t, &fakeStore{
 		enqueueFn: func(_ context.Context, p store.EnqueueParams) (store.Job, bool, error) {
 			j := sampleJob(p.Queue)
-			// Dedup the second one, so the flags are not uniformly false.
 			return j, p.Queue != "b", nil
 		},
 	})

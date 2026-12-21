@@ -53,26 +53,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * A scriptable hopper broker, the port of worker/fake_test.go's {@code fake}, and
- * the one test broker for the client and the worker. It is a real gRPC server
- * speaking the real generated service, so the code under test goes through real
- * status codes and stream semantics, but every response is scripted by the test
- * rather than by a database.
+ * A scriptable test broker (port of worker/fake_test.go's {@code fake}): a real gRPC server
+ * whose every response is scripted by the test.
  *
- * <p>Two rules shape it, both carried over from Go. Nothing on a server thread
- * calls a test assertion: a failure there is recorded and thrown by
- * {@link #close()} on the test thread, where it can be seen. And every wait takes
- * a timeout, so a script that goes wrong fails with a message naming what it was
- * waiting for instead of hanging the build.
- *
- * <p>{@link #start()} serves in-process, which is fast and deterministic: nothing
- * the tests assert depends on HTTP/2 framing. {@link #startOnLoopback()} serves
- * the same service over Netty on 127.0.0.1, for the few tests that exercise the
- * real channel defaults.
- *
- * <p>Hooks run on the server's call thread and may block, on a {@link Gate}, with
- * the call's {@link Context}. {@link #close()} cancels every call, and then proves
- * every call that started has finished.
+ * <p>Server threads never assert: failures are recorded and thrown by {@link #close()} on the
+ * test thread. Every wait takes a timeout. Hooks run on the call thread and may block on a
+ * {@link Gate} with the call's {@link Context}.
  */
 public final class FakeBroker implements AutoCloseable {
     /** The default budget for a harness wait; it beats the build's per-test timeout. */
@@ -92,10 +78,7 @@ public final class FakeBroker implements AutoCloseable {
         R apply(Q request, Context ctx) throws StatusException;
     }
 
-    /**
-     * Drives one accepted lease stream. Returning ends the stream OK; throwing a
-     * {@link StatusException} ends it with that status.
-     */
+    /** Drives one lease stream; returning ends it OK, a {@link StatusException} with that status. */
     @FunctionalInterface
     public interface LeaseScript {
         void run(FakeStream stream, Context ctx) throws Exception;
@@ -134,11 +117,7 @@ public final class FakeBroker implements AutoCloseable {
     private Hook<Subscription> subscribeHook;
     private LeaseScript leaseScript = FakeStream::idle;
 
-    /**
-     * Publishes each accepted lease stream to the test thread, which then drives
-     * it. It is bounded well past what any test opens so a handler never blocks
-     * trying to announce itself.
-     */
+    /** Accepted lease streams for the test thread; bounded well past any test's needs, so offer never fails. */
     private final LinkedBlockingQueue<FakeStream> streams = new LinkedBlockingQueue<>(32);
 
     private final AtomicInteger streamNumber = new AtomicInteger();
@@ -147,12 +126,12 @@ public final class FakeBroker implements AutoCloseable {
         this.loopback = loopback;
     }
 
-    /** An in-process broker with a unique name and the default executor. */
+    /** An in-process broker. */
     public static FakeBroker start() {
         return listening(new FakeBroker(false));
     }
 
-    /** The same service over Netty on 127.0.0.1, on a free port. */
+    /** The same service over Netty on 127.0.0.1, for tests of the real channel defaults. */
     public static FakeBroker startOnLoopback() {
         return listening(new FakeBroker(true));
     }
@@ -182,12 +161,7 @@ public final class FakeBroker implements AutoCloseable {
         }
     }
 
-    /**
-     * A channel to this broker, closed by {@link #close()}. In-process for
-     * {@link #start()}, and through {@link ChannelDefaults#open} for a loopback
-     * broker. {@code interceptors} sit on the channel, as with
-     * {@code ManagedChannelBuilder.intercept}.
-     */
+    /** A channel to this broker, closed by {@link #close()}; via {@link ChannelDefaults#open} on loopback. */
     public ManagedChannel channel(ClientInterceptor... interceptors) {
         ManagedChannel channel = loopback
                 ? ChannelDefaults.open(target(), InsecureChannelCredentials.create(), b -> b.intercept(interceptors))
@@ -273,9 +247,7 @@ public final class FakeBroker implements AutoCloseable {
         }
     }
 
-    // Counts. "started" means a call arrived; "finished" means its handler returned.
-    // They are separate because they answer different questions: whether a client
-    // sent a call at all, and whether it waited for the answer.
+    // "started": a call arrived; "finished": its handler returned.
 
     public int started(String method) {
         synchronized (mu) {
@@ -309,7 +281,7 @@ public final class FakeBroker implements AutoCloseable {
         }
     }
 
-    // Recorded requests, as snapshots. Protos are immutable, so a copy of the list is enough.
+    // Recorded requests, as snapshots (protos are immutable, so copying the list suffices).
 
     public List<HeartbeatRequest> heartbeatRequests() {
         return snapshot(heartbeats);
@@ -364,10 +336,8 @@ public final class FakeBroker implements AutoCloseable {
     }
 
     /**
-     * Cancels every call and closes every channel, then proves every call that
-     * started has finished: a handler that outlives its test is a leak the next
-     * test would pay for. Throws {@link AssertionError} if one did not, or if a
-     * server thread recorded a failure. Idempotent.
+     * Cancels every call and closes every channel. Idempotent. Throws {@link AssertionError} if a
+     * started call never finished or a server thread recorded a failure.
      */
     @Override
     public void close() {
@@ -442,8 +412,6 @@ public final class FakeBroker implements AutoCloseable {
         }
     }
 
-    // Server side.
-
     /** Records an arrival and returns the function that records completion (idempotently). */
     private Runnable enter(String method) {
         synchronized (mu) {
@@ -467,12 +435,7 @@ public final class FakeBroker implements AutoCloseable {
         }
     }
 
-    /**
-     * One unary call: record the request, run the hook (or the default), mark the
-     * call finished, and only then answer. Finished is recorded before the answer
-     * is sent, as Go's deferred completion runs before its response is written, so
-     * a client that has its answer can rely on the count.
-     */
+    /** One unary call. Finished is counted before answering, so a client holding its answer can rely on the count. */
     private <Q, R> void serve(
             String method,
             Q request,
@@ -560,12 +523,7 @@ public final class FakeBroker implements AutoCloseable {
                     .build());
         }
 
-        /**
-         * Accepts the subscription, hands the stream to the test's script on a
-         * virtual thread, and feeds it credit as it arrives. The default script
-         * idles until the client half-closes or the call is cancelled, which is
-         * what an unloaded broker looks like to a worker with nothing to do.
-         */
+        /** Accepts the subscription, runs the script on a virtual thread, and feeds it credit. */
         @Override
         public StreamObserver<LeaseJobsRequest> leaseJobs(StreamObserver<LeaseJobsResponse> responseObserver) {
             Runnable done = enter("LeaseJobs");

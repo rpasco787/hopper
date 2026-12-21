@@ -1,19 +1,9 @@
 #!/usr/bin/env bash
-# Installs the cluster add-ons that worker autoscaling needs on the kind
-# cluster "hopper", creating the cluster if it does not exist yet:
-#
-#   kube-prometheus-stack 91.7.0 in namespace monitoring: the Prometheus
-#   Operator, one Prometheus, kube-state-metrics and Grafana, with the hopper
-#   dashboard from deploy/grafana/dashboards/queue.json;
-#   KEDA 2.20.2 in namespace keda.
-#
-# Then install hopper with autoscaling on:
-#
+# Installs kube-prometheus-stack (namespace monitoring, with the hopper
+# dashboard) and KEDA (namespace keda) on the kind cluster "hopper", creating
+# it if needed, for worker autoscaling. Then:
 #   scripts/kind-up.sh -f deploy/kind/autoscaling.yaml
-#
-# Both charts are pinned, and neither is added as a Helm repository, so this
-# leaves your Helm configuration alone. Every kubectl and helm call names the
-# kind-hopper context.
+# Charts are pinned and no Helm repo is added; every call names kind-hopper.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,8 +27,7 @@ helm upgrade --install keda keda --repo https://kedacore.github.io/charts \
   --version 2.20.2 --kube-context "$context" -n keda --create-namespace \
   --wait --timeout 5m
 
-# The dashboard Compose provisions, from the same file. Grafana's sidecar
-# loads every ConfigMap labelled grafana_dashboard=1.
+# Grafana's sidecar loads every ConfigMap labelled grafana_dashboard=1.
 kubectl --context "$context" -n monitoring create configmap hopper-dashboard \
   --from-file=queue.json=deploy/grafana/dashboards/queue.json --dry-run=client -o yaml |
   kubectl --context "$context" label --local -f - grafana_dashboard=1 -o yaml |

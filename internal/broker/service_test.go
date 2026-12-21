@@ -14,14 +14,8 @@ import (
 	hopperv1 "github.com/rpasco787/hopper/gen/hopper/v1"
 )
 
-// newTestClient serves svc over an in-memory listener and returns a client for
-// it. bufconn is a real grpc.Server and a real ClientConn over a pipe rather
-// than a socket, so everything this package does on the wire — codec,
-// interceptors, streaming, status codes — is exercised for real, with no port
-// to collide on and no Docker.
-//
-// opts are extra server options, which the lifecycle tests use to watch
-// handlers from the server side.
+// newTestClient serves svc on a real grpc.Server over bufconn and returns a
+// client. opts are extra server options.
 func newTestClient(t *testing.T, svc *Service, opts ...grpc.ServerOption) hopperv1.HopperServiceClient {
 	t.Helper()
 
@@ -48,8 +42,7 @@ func newTestClient(t *testing.T, svc *Service, opts ...grpc.ServerOption) hopper
 
 	t.Cleanup(func() {
 		conn.Close()
-		// Drain first: Stop would sever live lease streams, and a test that
-		// asserts on how a stream ends deserves the real shutdown path.
+		// Drain first, so lease streams end the real way rather than severed.
 		svc.Drain()
 		srv.Stop()
 		lis.Close()
@@ -57,7 +50,6 @@ func newTestClient(t *testing.T, svc *Service, opts ...grpc.ServerOption) hopper
 	return hopperv1.NewHopperServiceClient(conn)
 }
 
-// newTestService is the two-liner most tests actually want.
 func newTestService(t *testing.T, st *fakeStore) (hopperv1.HopperServiceClient, *Service) {
 	t.Helper()
 	svc := NewService(st, Config{PollInterval: 5 * time.Millisecond})

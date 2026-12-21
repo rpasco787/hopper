@@ -1,13 +1,7 @@
-# The hopper development cluster. The node image is pinned by digest to the
-# kind v0.33.0 release's 1.35 build: kubectl 1.34 supports up to 1.35, and the
-# chart's preStop sleep action needs at least 1.34.
-#
-# The kubelet rotates a container's log at containerLogMaxSize (10Mi by
-# default), and a `kubectl logs --follow` open across a rotation can miss the
-# lines written as it happens: the soak's log capture lost about 50 ms of one
-# worker's lines that way (Phase 4, Task 19). 1Gi keeps a worker's log in one
-# file for a whole kind proof, so the captures the accounting reads are whole.
-# test/k8s TestSoak checks the setting before it starts.
+# Node image: kind v0.33.0's 1.35 build (the chart's preStop sleep needs 1.34+).
+# containerLogMaxSize 1Gi: `kubectl logs --follow` can drop lines across a log
+# rotation, so one file must hold a worker's log for a whole proof. test/k8s
+# TestSoak checks this setting.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: hopper

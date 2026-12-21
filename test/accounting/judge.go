@@ -11,14 +11,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// Outcomes of a job cancelled while leased (docs/semantics.md §10), as its
-// worker logged them (docs/design/conformance.md, "Cancellation").
+// Outcomes of a job cancelled while leased (docs/semantics.md §10).
 const (
 	CancelStoppedAtRenewal = "stopped at its first renewal"
 	CancelAckRefused       = "ack refused"
 	CancelNeverStarted     = "never started"
-	// CancelRenewalOrNeverStarted is what an Expect asks for when the cancel
-	// was sent at lease time, before the start or after it.
+	// CancelRenewalOrNeverStarted: the cancel raced the start.
 	CancelRenewalOrNeverStarted = "stopped at its first renewal, or never started"
 )
 
@@ -79,14 +77,11 @@ func CancelOutcome(logs []Log, id string, grant time.Duration) (string, []string
 	return "", append(p, fmt.Sprintf("job %s: started, but neither a renewal nor its Ack learned of the cancellation", id))
 }
 
-// ExpiredLocally judges job id's delivery that was running when an outage
-// began at from, for a lease of grant G (docs/design/conformance.md, "Local
-// expiry"). Its deadline is its last successful renewal's send, or its start's
-// evidence, plus G less the margin (min(0.5 s, G/10)); that instant was at most
-// G/3 before the outage began. So the SDK must log "lease expired locally;
-// cancelling the handler" in (G − margin − G/3 − 1 s, G − margin + 1 s] after
-// from, "handler finished" within 2 s of that, and leave the lease unconfirmed,
-// never confirming it.
+// ExpiredLocally judges job id's delivery running when an outage began at
+// from (docs/design/conformance.md, "Local expiry"). The last renewal was at
+// most G/3 before from, so "lease expired locally" must fall in
+// (G − margin − G/3 − 1 s, G − margin + 1 s] after from, with margin =
+// min(0.5 s, G/10); then "handler finished" within 2 s, and no confirmation.
 func ExpiredLocally(logs []Log, id string, from time.Time, grant time.Duration) []string {
 	margin := min(500*time.Millisecond, grant/10)
 	lo, hi := grant-margin-grant/3-time.Second, grant-margin+time.Second
@@ -202,10 +197,8 @@ const (
 	ModeGraceful  = "graceful"  // Report.Problems
 )
 
-// Expect is what one conformance scenario requires of a run beyond the log
-// contract and the concurrency bound, which every run must keep. It is saved
-// beside the evidence as expect.json, so a copy is judged by exactly the
-// rules the live run was (docs/design/conformance.md).
+// Expect is what one conformance scenario requires beyond the log contract
+// and concurrency bound. Saved as expect.json so a copy is judged by the same rules.
 type Expect struct {
 	Scenario string `json:"scenario"`
 	Mode     string `json:"mode"`
@@ -250,9 +243,7 @@ type Evidence struct {
 }
 
 // Judge returns every way a run breaks e, the log contract or the concurrency
-// bound, sorted; nothing for a run that keeps them. A live scenario saves its
-// evidence and requires Judge to return nothing, and go test -tags evidence
-// judges a saved copy by the same function (docs/design/conformance.md).
+// bound, sorted. Live scenarios and saved evidence are judged by it alike.
 func Judge(e Expect, ev Evidence) []string {
 	var p []string
 
@@ -285,8 +276,7 @@ func Judge(e Expect, ev Evidence) []string {
 		if u, err := uuid.Parse(id); err == nil {
 			id = u.String()
 		}
-		// The line commonProblems writes for a job that did not complete
-		// (accounting.go: "job %s: ended %s after %d attempts").
+		// Must match commonProblems' message.
 		excused[fmt.Sprintf("job %s: ended %s after %d attempts", id, w.State, w.Attempts)] = true
 	}
 	got := map[string]bool{}
@@ -483,9 +473,8 @@ func Judge(e Expect, ev Evidence) []string {
 	return p
 }
 
-// drainProblems checks that every delivery open when a process logged
-// "shutdown started" ended on a confirmation, in each process that did not
-// reach its deadline (one that did abandoned them by design).
+// drainProblems checks that deliveries open at "shutdown started" ended on a
+// confirmation, skipping processes that reached their deadline.
 func drainProblems(logs []Log) []string {
 	var p []string
 	for _, l := range logs {

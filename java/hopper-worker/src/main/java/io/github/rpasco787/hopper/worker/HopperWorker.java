@@ -22,8 +22,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * hopper's worker: one lease stream at a time, a bounded number of handlers, each delivery's
  * lease kept alive while its handler runs, and the outcome confirmed (worker/worker.go).
  *
- * <p>Delivery is at least once (docs/semantics.md §1). The SDK narrows the window where a
- * duplicate can happen, but cannot close it: handlers must be idempotent, keyed on
+ * <p>Delivery is at least once (docs/semantics.md §1): handlers must be idempotent, keyed on
  * {@link Job#id()} or a business key in the payload.
  *
  * <pre>{@code
@@ -37,7 +36,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class HopperWorker {
     static final int DEFAULT_CONCURRENCY = 8;
     static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(30);
-    /** Credit is uint32 on the wire; 65,536 handlers is already far past where the database is the constraint. */
+    /** Far past where the database becomes the constraint. */
     static final int MAX_CONCURRENCY = 1 << 16;
     /** How long a stream must stay up for its end to count as routine; the backoff cap in production. */
     static final Duration DEFAULT_HEALTHY_SESSION = Duration.ofSeconds(5);
@@ -74,7 +73,7 @@ public final class HopperWorker {
         EventLog base = b.log != null ? b.log : new JsonLinesLog(System.err, EventLog.Level.INFO);
         this.log = base.with("worker_id", workerId);
         this.handlers = Map.copyOf(b.handlers);
-        this.runner = b.runner; // null: the real execution, made in consume() once the clock exists
+        this.runner = b.runner; // null: the real execution, made in sessions() once the clock exists
         this.observer = b.observer;
         this.checkEveryDelivery = b.checkEveryDelivery;
         this.timeSource = b.timeSource;
@@ -90,8 +89,6 @@ public final class HopperWorker {
     public static Builder builder(ManagedChannel channel) {
         return new Builder(null, Objects.requireNonNull(channel, "worker: a channel is required"));
     }
-
-    // Package-private views, for tests and the session.
 
     int concurrency() {
         return concurrency;
@@ -109,15 +106,14 @@ public final class HopperWorker {
         return workerId;
     }
 
-    /** The registered queues in a stable order, so a subscription reads the same on every run. */
+    /** The registered queues, sorted. */
     List<String> queues() {
         return List.copyOf(new TreeMap<>(handlers).keySet());
     }
 
     /**
      * Consumes jobs until {@link #shutdown()} and the drain finish, or a permanent failure stops
-     * it. The drain stops accepting work, half-closes the stream, and gives running handlers and
-     * their confirmations until the shutdown timeout to finish.
+     * it. The drain gives running handlers and their confirmations until the shutdown timeout.
      *
      * @throws WorkerFailedException for a permanent stream failure, or when the shutdown deadline
      *     passed with work in flight, or both
@@ -155,9 +151,8 @@ public final class HopperWorker {
     }
 
     /**
-     * Holds lease streams and drains on the way out (worker.go consume). The lifecycle exists
-     * before anything can block on the network, so a shutdown during the dial gets the same
-     * bounded drain as one an hour later.
+     * Holds lease streams and drains on the way out. The lifecycle exists before the dial, so a
+     * shutdown during it still gets a bounded drain.
      */
     private void consume() {
         SystemTimeSource ownedTime = timeSource == null ? new SystemTimeSource(log) : null;
@@ -238,10 +233,8 @@ public final class HopperWorker {
             if (permanent(err)) {
                 return err;
             }
-            // A stream that delivered, or that stayed up a while, reached a healthy broker, so
-            // the next attempt starts from the shortest delay. The second case is the broker
-            // ending the stream at its maximum age, which on a quiet queue delivers nothing;
-            // treating it as a failure would climb the backoff toward its cap.
+            // A stream that delivered or stayed up a while reached a healthy broker (a quiet
+            // stream ended at its max age delivers nothing), so reset the backoff.
             boolean healthy = time.nanoTime() - opened >= healthySession.toNanos();
             if (healthy || s.deliveryCount() > 0) {
                 backoff.reset();
@@ -259,8 +252,8 @@ public final class HopperWorker {
     }
 
     /**
-     * A configuration or authentication refusal, not a transport interruption. UNAVAILABLE is
-     * deliberately absent: the broker uses it while draining, and a replacement may be up.
+     * A configuration or auth refusal. Not UNAVAILABLE: the broker sends it while draining, and a
+     * replacement may be up.
      */
     private static boolean permanent(Status s) {
         if (s == null) {
@@ -335,10 +328,7 @@ public final class HopperWorker {
         }
     }
 
-    /**
-     * Configures a worker. Zero values select defaults; a negative is rejected at build(), not
-     * silently corrected, because hiding it would hide the bug that produced it.
-     */
+    /** Configures a worker. Zero values select defaults; negatives are rejected at build(). */
     public static final class Builder {
         private final String target;
         private final ManagedChannel channel;
@@ -372,10 +362,7 @@ public final class HopperWorker {
             return this;
         }
 
-        /**
-         * Bounds the whole drain: stream teardown, handlers and confirmations share it. ZERO takes
-         * 30 s. It must fit inside the deployment's own grace period.
-         */
+        /** Bounds the whole drain; ZERO takes 30 s. Must fit inside the deployment's grace period. */
         public Builder shutdownTimeout(Duration d) {
             this.shutdownTimeout = Objects.requireNonNull(d, "worker: shutdown timeout");
             return this;
@@ -405,10 +392,7 @@ public final class HopperWorker {
             return this;
         }
 
-        /**
-         * Registers the handler for a queue. An empty queue, a null handler or a duplicate is a
-         * programmer error visible at startup, and throws here.
-         */
+        /** Registers the handler for a queue; throws for an empty queue, null handler or duplicate. */
         public Builder handle(String queue, JobHandler handler) {
             if (queue == null) {
                 throw new NullPointerException("worker: handle called with a null queue");
@@ -427,34 +411,33 @@ public final class HopperWorker {
         }
 
         /**
-         * Test seam (Decision D18): every delivery takes the ownership check, as if none were
-         * fresh. Tests that pin the check itself set it. Package-private and the jar is sealed,
-         * so nothing outside this package can reach it: no public option skips the start rule.
+         * Test seam: every delivery takes the ownership check. Deliberately not public: no public
+         * option may skip the start rule.
          */
         Builder checkEveryDelivery(boolean on) {
             this.checkEveryDelivery = on;
             return this;
         }
 
-        /** Test seam: the delivery runner (Go: w.runner). */
+        /** Test seam: the delivery runner. */
         Builder runner(DeliveryRunner r) {
             this.runner = r;
             return this;
         }
 
-        /** Test seam: every clock reading and wait (Decision D19). */
+        /** Test seam: every clock reading and wait. */
         Builder timeSource(TimeSource t) {
             this.timeSource = t;
             return this;
         }
 
-        /** Test seam: how long a stream must stay up for its end to count as routine (Go: w.healthySession). */
+        /** Test seam: see DEFAULT_HEALTHY_SESSION. */
         Builder healthySession(Duration d) {
             this.healthySession = d;
             return this;
         }
 
-        /** Validates before any network work, so a bad value never leaves a half-connected worker. */
+        /** Validates the configuration; no network work happens until run(). */
         public HopperWorker build() {
             if (channel == null && (target == null || target.isEmpty())) {
                 throw new IllegalArgumentException("worker: a broker target is required");

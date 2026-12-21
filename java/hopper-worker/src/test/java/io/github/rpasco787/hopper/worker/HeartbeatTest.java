@@ -26,8 +26,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Ports of worker/heartbeat_test.go, on the manual clock wherever time passes. leaseTransitions
- * was ported in Task 13 (LeaseTest) and deadlineFromUsesTheSendInstantAndScalesItsMargin in
- * Task 10 (StartRuleTest).
+ * is in LeaseTest and deadlineFromUsesTheSendInstantAndScalesItsMargin in StartRuleTest.
  */
 class HeartbeatTest {
     private static final Duration BARRIER = Harness.BARRIER;
@@ -60,8 +59,7 @@ class HeartbeatTest {
     @Test
     void renewalUsesTheBrokerSGrantNotTheRequest() throws Exception {
         var time = new ManualTimeSource(START);
-        // The broker granted 400ms although nothing was requested. Renewal has to pace off the
-        // grant: it is the only evidence of what the broker chose.
+        // The broker granted 400ms unasked; renewal must pace off the grant.
         try (var fake = FakeBroker.start(); var x = new HeartbeatHarness(fake, Duration.ofMillis(400), time)) {
             assertEquals(Optional.empty(), x.h.acquire(x.d.acquisitionBudget()));
             assertEquals(time.nanoTime() + Duration.ofMillis(400 - 40).toNanos(), x.h.lease().state().deadline(),
@@ -77,8 +75,7 @@ class HeartbeatTest {
             assertEquals(Optional.empty(), x.h.acquire(x.d.acquisitionBudget()));
             x.h.start();
 
-            // Four grants' worth of handler. Renewal targets a third of the grant, so the
-            // lease should never come close to running out.
+            // Four grants' worth of handler, renewing every G/3.
             Duration interval = grant.dividedBy(3);
             for (int i = 1; i <= 12; i++) {
                 time.awaitTimers(2, BARRIER); // the expiry timer and the next renewal
@@ -240,9 +237,7 @@ class HeartbeatTest {
             assertEquals(Optional.empty(), x.h.acquire(x.d.acquisitionBudget()));
             long deadline = x.h.lease().state().deadline();
 
-            // From here every heartbeat stalls until its own RPC deadline. If expiry depended
-            // on an RPC returning, the handler would run on past a lease the reaper is already
-            // free to take back.
+            // From here every heartbeat stalls; expiry must not wait on an RPC returning.
             fake.onHeartbeat((req, ctx) -> g.await(ctx));
             x.h.start();
 
@@ -296,15 +291,13 @@ class HeartbeatTest {
         }
     }
 
-    // --- Java-only ---
-
-    /** The first renewal is measured from start(), not from receipt or the check. */
+    /** Java-only: the first renewal is measured from start(), not from receipt or the check. */
     @Test
     void theFirstRenewalIsAThirdOfTheGrantAfterStart() throws Exception {
         var time = new ManualTimeSource(START);
         try (var fake = FakeBroker.start(); var x = new HeartbeatHarness(fake, Duration.ofSeconds(3), time)) {
-            // The manual instant each Heartbeat reached the broker: a renewal's RPC runs on its
-            // own thread, so a count read right after advance() could miss one still in flight.
+            // Record arrivals: a renewal's RPC runs on its own thread, so a count read right
+            // after advance() could miss one in flight.
             List<Long> arrived = new CopyOnWriteArrayList<>();
             fake.onHeartbeat((req, ctx) -> arrived.add(time.nanoTime()));
             assertEquals(Optional.empty(), x.h.acquire(x.d.acquisitionBudget()));
@@ -312,9 +305,7 @@ class HeartbeatTest {
             long start = time.nanoTime();
             x.h.start();
             time.awaitTimers(2, BARRIER);
-            // G/3 after receipt is 500 ms after start: stop the clock there, and give a renewal
-            // that wrongly fired a moment of wall time to reach the broker (Go's own tests check
-            // absence the same way).
+            // G/3 after receipt; give a wrongly fired renewal wall time to arrive.
             time.advance(Duration.ofMillis(500));
             Thread.sleep(200);
             assertEquals(List.of(arrived.get(0)), arrived, "no renewal G/3 after receipt");

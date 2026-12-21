@@ -14,8 +14,7 @@ func TestGetJobReturnsEveryColumn(t *testing.T) {
 	ctx := ctxT(t)
 	s := newStore(t)
 
-	// A leased job is the row with the most non-null columns, so it is the one
-	// that catches a column missing from jobColumns or a db tag that drifted.
+	// A leased job has the most non-null columns, so it catches a missing column.
 	j := leaseOne(t, ctx, s, "q", "w")
 
 	got, err := s.GetJob(ctx, j.ID)

@@ -1,9 +1,8 @@
 package io.github.rpasco787.hopper.worker;
 
 /**
- * Every clock reading and every wait in the SDK (docs/design/java-worker-sdk.md, Time).
- * Instants are {@code nanoTime()} readings, compared only by subtracting one from another.
- * Production uses {@link SystemTimeSource}; tests use a manual clock.
+ * Every clock reading and wait in the SDK, so tests can use a manual clock. Instants are
+ * {@code nanoTime()} readings, compared only by subtraction.
  */
 interface TimeSource {
     long nanoTime();

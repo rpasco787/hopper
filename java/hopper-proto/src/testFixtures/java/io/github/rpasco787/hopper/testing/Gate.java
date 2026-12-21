@@ -7,14 +7,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
 /**
- * A one-shot release, the port of worker/transport_test.go's {@code gate}.
- * Closing it releases it, so a test that declares it in a try-with-resources
- * block, after the broker it blocks, frees whatever it stranded before the
- * broker's own close() has to cancel it.
+ * A one-shot release (port of worker/transport_test.go's {@code gate}). Declare it after the
+ * broker in try-with-resources so its close releases blocked hooks first.
  *
- * <p>{@link #await} takes the context to give up on, because a bare wait would
- * ignore transport cancellation and then the harness itself would be the thing
- * that cannot be shut down.
+ * <p>{@link #await} takes a context because a bare wait would ignore transport cancellation.
  */
 public final class Gate implements AutoCloseable {
     private final CompletableFuture<Void> opened = new CompletableFuture<>();
@@ -24,10 +20,7 @@ public final class Gate implements AutoCloseable {
         opened.complete(null);
     }
 
-    /**
-     * Blocks until the gate opens, or fails with {@code CANCELLED} if {@code ctx}
-     * is cancelled first (or the thread is interrupted, which also restores the flag).
-     */
+    /** Blocks until the gate opens; throws {@code CANCELLED} if {@code ctx} is cancelled or the thread interrupted. */
     public void await(Context ctx) throws StatusException {
         await(opened, ctx);
     }

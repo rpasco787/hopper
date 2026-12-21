@@ -1,10 +1,5 @@
-// Package integration runs the broker against a real Postgres.
-//
-// It lives outside internal/broker on purpose. That package's tests use a fake
-// store so they need no Docker and can inject error paths that are hard to
-// provoke for real; this package needs Docker and proves the two halves fit
-// together. Keeping them apart makes `go test ./internal/broker` Docker-free;
-// `internal/store/postgres` already requires Docker.
+// Package integration runs the broker against a real Postgres. It is separate
+// from internal/broker so that package's fake-store tests stay Docker-free.
 package integration
 
 import (
@@ -75,29 +70,22 @@ func TestMain(m *testing.M) {
 	code = m.Run()
 }
 
-// newClient serves a real broker over the real store on a loopback port and
-// returns a client. Truncating first means each test starts from an empty
-// table, so these tests must not call t.Parallel() — the same rule as
-// internal/store/postgres, for the same reason.
-//
-// No sweep loops run: a test that needs the reaper or promoter calls the store
-// directly, so it decides exactly when they act.
+// newClient serves a real broker over the real store and returns a client. It
+// truncates first, so tests must not call t.Parallel(). No sweep loops run;
+// tests call the reaper or promoter directly.
 func newClient(t *testing.T) hopperv1.HopperServiceClient {
 	t.Helper()
 	return newClientFor(t, postgres.New(pool))
 }
 
-// newClientFor is newClient over a caller-supplied store, for tests that need a
-// fast retry policy or a store wrapper that injects failures.
+// newClientFor is newClient over a caller-supplied store.
 func newClientFor(t *testing.T, st store.Store) hopperv1.HopperServiceClient {
 	t.Helper()
 	return newClientAt(t, startBroker(t, st))
 }
 
-// newClientAt dials a broker that is already serving. It never truncates, so a
-// test that needs several clients or a worker beside its own client calls
-// startBroker once and dials that one address; calling newClientFor twice would
-// truncate the second broker's fixtures out from under the first.
+// newClientAt dials a running broker without truncating; use it for extra
+// clients, since a second newClientFor would wipe the first one's fixtures.
 func newClientAt(t *testing.T, addr string) hopperv1.HopperServiceClient {
 	t.Helper()
 
@@ -108,9 +96,8 @@ func newClientAt(t *testing.T, addr string) hopperv1.HopperServiceClient {
 	return hopperv1.NewHopperServiceClient(conn)
 }
 
-// startBroker truncates the jobs table, serves a broker over st on a loopback
-// port and returns the address. Shutdown runs at cleanup and must succeed, so
-// every test also proves the broker drains with whatever streams it left open.
+// startBroker truncates, serves a broker over st and returns its address.
+// Cleanup requires a clean Shutdown, even with streams left open.
 func startBroker(t *testing.T, st store.Store) string {
 	t.Helper()
 	return startBrokerWithConfig(t, st, broker.Config{
@@ -141,8 +128,7 @@ func startBrokerWithConfig(t *testing.T, st store.Store, cfg broker.Config) stri
 	return lis.Addr().String()
 }
 
-// maintenanceRun owns a test-only sweep loop. Cleanup always cancels and joins
-// it before another integration test can truncate the shared database.
+// maintenanceRun owns a sweep loop; cleanup joins it before the next test truncates.
 type maintenanceRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}

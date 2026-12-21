@@ -1,6 +1,5 @@
 // Package debughttp serves Go's runtime profiles for -debug-listen on
-// cmd/broker and cmd/worker (docs/semantics.md §14), for profiling under load
-// (scripts/bench.sh PROFILE=1 and WORKER_PPROF).
+// cmd/broker and cmd/worker (docs/semantics.md §14).
 package debughttp
 
 import (
@@ -9,18 +8,10 @@ import (
 	"time"
 )
 
-// NewServer serves the runtime profiles. It is off unless a binary's
-// -debug-listen is set.
-//
-// The handlers are registered on a private mux rather than by importing
-// net/http/pprof for its side effect, which would put them on
-// http.DefaultServeMux for anything else in the process to serve.
-// /debug/pprof/cmdline is deliberately absent: it prints the command line, and
-// a DSN passed with -dsn carries the database password.
-//
-// There is no write timeout: a CPU profile or trace streams for as long as
-// the caller asked, and pprof refuses a duration longer than the server's
-// write timeout.
+// NewServer serves the runtime profiles on a private mux, not
+// http.DefaultServeMux. /debug/pprof/cmdline is deliberately absent: -dsn
+// carries the database password. No write timeout: pprof refuses profile
+// durations longer than it.
 func NewServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /debug/pprof/", pprof.Index) // index, heap, goroutine, allocs, block, mutex

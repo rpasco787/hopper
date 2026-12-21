@@ -22,8 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * cmd/worker's structs: a top-level null is an empty object, keys match case-insensitively and
  * the last match wins, a null ms means the default, and a null fail leaves the value before it.
  *
- * <p>Each handler stops when the SDK stops it: the SDK sets a reason, then interrupts the
- * handler's thread (plan §7 item 3e).
+ * <p>To stop a handler, the SDK sets a stop reason, then interrupts the handler's thread.
  */
 final class Handlers {
     static final Duration DEFAULT_WORK = Duration.ofMillis(100);

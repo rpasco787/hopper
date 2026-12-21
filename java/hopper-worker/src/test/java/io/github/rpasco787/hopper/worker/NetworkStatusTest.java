@@ -10,11 +10,9 @@ import java.nio.channels.ClosedChannelException;
 import org.junit.jupiter.api.Test;
 
 /**
- * grpc-netty reports a write onto a connection that has just been killed as UNKNOWN with the
- * description "channel closed" and a ClosedChannelException cause (Utils.statusFromThrowable),
- * where Go's gRPC reports UNAVAILABLE. Phase 3c's fifth chaos pass against the Java worker lost
- * an Ack to it when the broker was killed: the confirmation was not retried, the lease ran out
- * and the handler ran again. It is the network, so it is retried and never ends a lease.
+ * grpc-netty reports a write onto a just-killed connection as UNKNOWN "channel closed" with a
+ * ClosedChannelException cause, where Go reports UNAVAILABLE. It is the network, so it must be
+ * retried and never end a lease; otherwise a killed broker loses an Ack and the job reruns.
  */
 class NetworkStatusTest {
     private static Status channelClosed() {

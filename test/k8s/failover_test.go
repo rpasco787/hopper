@@ -23,12 +23,10 @@ import (
 	"github.com/rpasco787/hopper/test/accounting"
 )
 
-// failoverTick is the cron schedule deploy/kind/replicated.yaml declares, one
-// tick a second.
+// failoverTick is deploy/kind/replicated.yaml's one-second cron schedule.
 const failoverTick = "failover-tick"
 
-// failoverResult is what one primary failover did, as failover.json records
-// it. Times are seconds from the crash; negative is before it.
+// failoverResult is failover.json. Times are seconds from the crash.
 type failoverResult struct {
 	Run                  string         `json:"run"`
 	Image                string         `json:"broker_image"`
@@ -64,34 +62,24 @@ type failoverResult struct {
 	CancelledSyncWaits   int            `json:"old_primary_cancelled_sync_waits"`
 
 	NewPrimaryCancelledSyncWaits int `json:"new_primary_cancelled_sync_waits"`
-	// After the promotion: whether a sample caught the new primary with no
-	// synchronous standby, when one first streamed to it, the
-	// synchronous_standby_names it reported meanwhile, and what was answered
-	// before (standbys.json; docs/semantics.md §11 item 7).
+	// The new primary before its first synchronous standby (standbys.json;
+	// docs/semantics.md §11 item 7).
 	WithoutStandbySeen      bool    `json:"new_primary_seen_without_standby"`
 	FirstStandbyAfter       float64 `json:"first_standby_after_s"`
 	WithoutStandbyNames     string  `json:"new_primary_synchronous_standby_names"`
 	AnsweredWithoutStandby  int     `json:"answered_without_standby"`
 	DedupedWithoutStandby   int     `json:"of_which_deduplicated_without_standby"`
 	ConfirmedWithoutStandby int     `json:"confirmed_without_standby"`
-	// During a pause, per broker: the share of pool samples with every
-	// connection acquired, and the seconds acquires waited (pools.json).
+	// Per broker during a pause (pools.json); see poolWhile.
 	PoolFullWhilePaused map[string]float64 `json:"pool_full_share_while_paused,omitempty"`
 	PoolWaitWhilePaused map[string]float64 `json:"pool_acquire_wait_s_while_paused,omitempty"`
 }
 
-// TestPrimaryFailoverLosesNothing crashes the primary of a database that
-// confirms every commit on a synchronous standby, mid-run, and holds hopper to
-// docs/semantics.md §1 across the promotion. Every job Enqueue acknowledged
-// exists afterwards and completes. Every repeated handler start is one
-// attempt accounting explains, and none follows an acked lease. No broker
-// answers INTERNAL. With HOPPER_FAILOVER_LAG the standbys are paused first,
-// so the crash meets commits waiting for them; then nothing may be
-// acknowledged during the pause, not even a retry that found its row (§11
-// item 7). Nothing may be answered, to a producer or a worker, before the new
-// primary has a synchronous standby. failover also requires what replication
-// doesn't decide: a real crash, no restarts, every wakeup listener back, a new
-// scheduler term, and the tick pending at the crash fired once.
+// TestPrimaryFailoverLosesNothing crashes a synchronously replicated primary
+// under load and holds hopper to docs/semantics.md §1: nothing acknowledged is
+// lost, repeats are explained, no INTERNAL answers, and nothing is acknowledged
+// during a replication pause or before the new primary has a synchronous
+// standby (§11 item 7).
 func TestPrimaryFailoverLosesNothing(t *testing.T) {
 	res, dur, rep := failover(t, true)
 	if res.ReplicationPausedFor != "0s" {
@@ -111,11 +99,8 @@ func TestPrimaryFailoverLosesNothing(t *testing.T) {
 		"workers were told %d confirmations before the new primary had a synchronous standby", res.ConfirmedWithoutStandby)
 }
 
-// TestAsynchronousFailoverCountsWhatItLoses is the contrast: the same crash
-// with standbys that confirm nothing. It records what was lost (acknowledged
-// jobs missing, and acked deliveries that ran again) and requires only what
-// replication doesn't decide. With replication paused first, everything
-// acknowledged during the pause should be lost, so it requires that some was.
+// TestAsynchronousFailoverCountsWhatItLoses is the contrast under async
+// replication: it records what was lost, and after a pause requires some was.
 func TestAsynchronousFailoverCountsWhatItLoses(t *testing.T) {
 	res, _, _ := failover(t, false)
 	if res.ReplicationPausedFor != "0s" {
@@ -126,9 +111,9 @@ func TestAsynchronousFailoverCountsWhatItLoses(t *testing.T) {
 		res.Lost, res.Acknowledged, res.Repeats[accounting.CauseAcked])
 }
 
-// failover crashes the replicated database's primary under load and returns
-// what happened, the durability check and the attempt accounting. wantSync
-// says which replication the release must run.
+// failover crashes the primary under load and checks what replication doesn't
+// decide: a real crash, no restarts, listeners back, a new scheduler term, and
+// the pending tick fired once. wantSync is the replication the release must run.
 func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durability, accounting.Report) {
 	c := newCluster(t)
 	db := replicatedDatabase(c)
@@ -155,9 +140,6 @@ func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durabilit
 	require.Equal(t, wantSync, names != "", "synchronous_standby_names is %q; this proof needs: %s", names, install)
 	res := failoverResult{Run: run, SynchronousNames: names, ReplicationPausedFor: lag.String(), OldPrimary: st.Primary,
 		Image: c.run("get", "deployment", c.release+"-broker", "-o", "jsonpath={.spec.template.spec.containers[0].image}")}
-	// The instances that survive the crash, one of which is promoted. They are
-	// watched from the crash on: a new primary serves before any standby
-	// streams to it.
 	survivors := slices.DeleteFunc(db.instances(), func(pod string) bool { return pod == st.Primary })
 
 	workers := "app.kubernetes.io/instance=" + c.release + ",app.kubernetes.io/component=worker"
@@ -183,20 +165,16 @@ func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durabilit
 		"the producer never reached 15s of load")
 
 	oldLog := db.follow(st.Primary, filepath.Join(logs, st.Primary+".log"))
-	// The tick pending now is one §13 promises fires once, whoever leads. It is
-	// read before any pause: a tick fired during the pause advances the
-	// schedule on the old primary alone, and under asynchronous replication
-	// that advance dies with it, so the new leader rightly never fires the
-	// tick the old primary had moved on to.
+	// §13: the pending tick fires once, whoever leads. Read it before any pause:
+	// an async advance during the pause dies with the old primary.
 	var pending time.Time
 	require.NoError(t, pool.QueryRow(bg, `select next_run_at from cron_schedules where name = $1`, failoverTick).Scan(&pending),
 		"the release must declare the %s schedule: %s", failoverTick, install)
 	var paused time.Time
 	var pools func() []poolSample
 	if lag > 0 {
-		// The brokers' pools across the pause: whether statements waiting for
-		// the standby held every connection (docs/semantics.md §11 item 7). A
-		// second of samples first is the baseline.
+		// Do statements waiting on the standby hold every pool connection? The
+		// first second of samples is the baseline.
 		pools = samplePools(c, bpods, 250*time.Millisecond)
 		time.Sleep(time.Second)
 		t.Cleanup(db.pauseReplication(st.Primary, st.Instances-1))
@@ -280,11 +258,9 @@ func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durabilit
 		if at, ok := firstStandby(samples); ok {
 			res.FirstStandbyAfter = since(at)
 		}
-		// The old primary's last answers are in flight just after the kill,
-		// and a promotion takes seconds, so whatever was answered from a
-		// second after the crash to the window's end came from the new
-		// primary while it had no synchronous standby. Worker lines carry the
-		// kind node's clock, so their span ends half a second early.
+		// Answers from a second after the crash on came from the new primary
+		// (promotion takes seconds). Worker lines use the kind node's clock, so
+		// their span ends half a second early.
 		edge := crashed.Add(time.Second)
 		if names, to, ok := unconfirmedWindow(samples); ok {
 			res.WithoutStandbySeen, res.WithoutStandbyNames = true, names
@@ -312,7 +288,6 @@ func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durabilit
 		res.FirstStandbyAfter, res.WithoutStandbySeen, res.WithoutStandbyNames, res.AnsweredWithoutStandby, res.DedupedWithoutStandby,
 		res.ConfirmedWithoutStandby, res.NewPrimaryCancelledSyncWaits)
 
-	// What replication doesn't decide.
 	require.False(t, res.ShutdownLogged, "the old primary logged a shutdown request: it was stopped, not crashed")
 	require.Equal(t, before, after, "a worker or broker restarted")
 	require.Equal(t, res.Brokers, res.ListenersReconnected, "every broker's wakeup listener must reconnect to the new primary")
@@ -322,8 +297,8 @@ func failover(t *testing.T, wantSync bool) (failoverResult, accounting.Durabilit
 	return res, dur, rep
 }
 
-// TestCountSinceSkipsEarlierRuns needs no cluster: the old primary's log runs
-// from its pod's start, which can be a run ago, when it was promoted.
+// TestCountSinceSkipsEarlierRuns: the old primary's log can hold an earlier
+// run's lines. Needs no cluster.
 func TestCountSinceSkipsEarlierRuns(t *testing.T) {
 	since := time.Date(2026, 11, 23, 6, 41, 15, 0, time.UTC)
 	log := `{"ts":"2026-11-23T06:40:52.882696758Z","record":{"message":"canceling wait for synchronous replication due to user request"}}
@@ -335,17 +310,14 @@ not json, but canceling wait for synchronous replication
 		"the line before since is an earlier run's; a line with no time can't be placed, so it counts")
 }
 
-// brokerView is what the brokers logged from a time on.
 type brokerView struct {
 	unavailable, internal map[string]int  // answers by RPC: "rpc unavailable" and "rpc failed"
 	listeners             map[string]bool // pods that logged "wakeup listener reconnected"
 	terms                 int             // "scheduler term won" lines
 }
 
-// readBrokerView reads every captured broker log in dir and counts the lines
-// logged at or after since. Brokers outlive runs, so their logs hold earlier
-// runs' lines too, and since must be this run's start. The pods' clock is the
-// Docker VM's, which tracks the host's.
+// readBrokerView counts broker log lines at or after since, which must be this
+// run's start: brokers outlive runs.
 func readBrokerView(t *testing.T, dir string, since time.Time) brokerView {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
@@ -379,10 +351,7 @@ func readBrokerView(t *testing.T, dir string, since time.Time) brokerView {
 	return v
 }
 
-// countSince counts the lines of an instance's log that hold s and were logged
-// at or after since. The old primary's log runs from its pod's start, and the
-// pod may have been promoted in an earlier run, so its lines from before since
-// are that run's. A line with no time can't be placed, so it counts.
+// countSince counts log lines holding s at or after since; an untimed line counts.
 func countSince(log string, since time.Time, s string) int {
 	n := 0
 	for line := range strings.Lines(log) {
@@ -399,8 +368,6 @@ func countSince(log string, since time.Time, s string) int {
 	return n
 }
 
-// restarts sums the restart counts of every container in the pods matching
-// selector.
 func restarts(c *cluster, selector string) int {
 	c.t.Helper()
 	n := 0
@@ -457,10 +424,8 @@ func TestConfirmedBetweenCountsOnlyConfirmations(t *testing.T) {
 	require.Equal(t, 2, confirmedBetween(logs, at(1), at(3)), "(from, to]: the line at from is out, the line at to is in")
 }
 
-// unconfirmedWindow finds, in samples sorted by time, the last sample that
-// found the new primary with no synchronous standby streaming to it before
-// any sample found one, and the synchronous_standby_names it reported. ok is
-// false when no sample caught the new primary without one.
+// unconfirmedWindow returns the last time-sorted sample that found a primary
+// without a synchronous standby before any had one; ok is false if none did.
 func unconfirmedWindow(samples []standbySample) (names string, to time.Time, ok bool) {
 	for _, s := range samples {
 		if s.Err != "" || !s.Primary {
@@ -474,8 +439,6 @@ func unconfirmedWindow(samples []standbySample) (names string, to time.Time, ok 
 	return names, to, ok
 }
 
-// firstStandby is when a sample first found a primary with a synchronous
-// standby streaming to it.
 func firstStandby(samples []standbySample) (time.Time, bool) {
 	for _, s := range samples {
 		if s.Err == "" && s.Primary && s.Sync > 0 {
@@ -485,9 +448,8 @@ func firstStandby(samples []standbySample) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// confirmedBetween counts the "job confirmed" lines the workers logged in
-// (from, to]. The SDK logs one only after the broker answered the Ack or
-// Nack.
+// confirmedBetween counts "job confirmed" lines (logged after the broker
+// answered the Ack or Nack) in (from, to].
 func confirmedBetween(logs []accounting.Log, from, to time.Time) int {
 	n := 0
 	for _, l := range logs {

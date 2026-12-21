@@ -185,9 +185,7 @@ func runWithContext(ctx context.Context, args []string, stdout io.Writer, start 
 		logger.Info("metrics listening", "addr", metricsLis.Addr().String())
 	}
 	if cfg.debugListen != "" {
-		// Profiling is a diagnostic, not a dependency, as on the broker: a bind
-		// failure stops the worker before it starts, and a serve failure is
-		// logged while the worker keeps going.
+		// A bind failure is fatal; a serve failure is only logged.
 		debugLis, err := net.Listen("tcp", cfg.debugListen)
 		if err != nil {
 			return fmt.Errorf("debug listen: %w", err)
